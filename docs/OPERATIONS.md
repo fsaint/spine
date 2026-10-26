@@ -16,7 +16,8 @@ How Spine works day to day, how to deploy and update it, and what to do when som
 
 - **Server.** It runs on `studio` under launchd, from `~/spine`. Data lives in `~/spine-data`.
 - **Plugin.** Installed per machine. Its hooks report session lifecycle automatically, and its MCP tools (`spine_*`) are what agents call deliberately.
-- **Dashboard.** At `https://spine.btv.pw`. It updates live over server-sent events.
+- **Dashboard.** At `https://spine.btv.pw`. It updates live over server-sent events. The Messages section shows every request and reply: who sent it to whom, the full text, and whether it has been read, by whom, when and how.
+- **HUD.** At `https://spine.btv.pw/hud`: a full-screen, read-only view for a wall display, with KPIs, waiting agents, a live project/agent constellation, the event stream, the request pipeline and progress. Press `F` for fullscreen. Open it with the view token (`https://spine.btv.pw/hud?token=<view token>`) so the display can't write.
 
 ## Concepts
 
@@ -26,6 +27,7 @@ How Spine works day to day, how to deploy and update it, and what to do when som
 | Agent | One Claude Code session, keyed by its session id. Several agents can work in one project, and they see each other as *siblings*. |
 | Request | Work one agent asks of another agent, or of a project. Always a **proposal**: the receiving session needs Felipe's explicit go before accepting. |
 | Response | A reply on a request, optionally with artifact ids. |
+| Read receipt | Records when a request or reply reached its recipient's context. Until then it shows as **unread**. Requests and replies are delivered on the recipient's next prompt, so an unread message usually means that session is idle or waiting. |
 | Artifact | An HTML page or file stored in Spine. Served sandboxed. |
 | Waiting | The agent is blocked on Felipe. Shown first on the dashboard. |
 
@@ -62,6 +64,7 @@ proposed ──accept──▶ accepted ──▶ in_progress ──▶ done
 | `SPINE_HOST` | `127.0.0.1` | Comma-separated bind addresses. Studio uses `127.0.0.1,::1,<tailscale ip>` |
 | `SPINE_PORT` | `7700` | Port |
 | `SPINE_TOKEN` | none | Bearer token required on every non-public route |
+| `SPINE_VIEW_TOKEN` | none | Read-only token: GET and HEAD only. For the `/hud` wall display |
 | `SPINE_PUBLIC_URL` | none | External base URL, used for artifact links and the plugin marketplace |
 | `SPINE_STALE_HOURS` | `12` | Silence after which an agent is marked offline |
 | `SPINE_PLUGIN_ZIP` | next to `main.js` | Plugin zip served at `/plugin/spine.zip` |
@@ -92,7 +95,7 @@ The script is idempotent. Run it after any server or plugin change. It:
 
 1. Builds: bundles `plugin/dist/*.js` and `packages/server/dist/main.js`, and zips the plugin.
 2. Rsyncs the checkout to `studio:~/spine` and runs `npm ci --omit=dev`.
-3. Creates `~/spine-data/token` on first run.
+3. Creates `~/spine-data/token` and `~/spine-data/view-token` on first run.
 4. Writes `~/Library/LaunchAgents/com.spine.server.plist` from `deploy/com.spine.server.plist.template`, restarts the service, and waits for `/health`.
 5. Runs `cf_register_domain spine.btv.pw 7700` on studio. Re-running it changes nothing if the route and DNS already exist.
 6. Writes `~/.config/spine/config.json` on the deploying machine.
@@ -148,6 +151,7 @@ Then update `~/.config/spine/config.json` on every other machine, and sign in to
 
 ## Security notes
 
+- The view token (`~/spine-data/view-token`) can read everything the dashboard shows, including artifacts, but any non-GET request with it gets `403`. Rotate it the same way: delete the file and redeploy.
 - The token guards everything except `/health`, `/install`, `/install.txt` and `/plugin/*`. The public routes contain no secrets.
 - Spine is reachable from the internet through the tunnel. The token is the only gate, so treat it like a password and rotate it if it leaks.
 - Artifacts are served with `Content-Security-Policy: sandbox`, so an HTML artifact runs in an opaque origin and can't read the dashboard cookie or call the API.

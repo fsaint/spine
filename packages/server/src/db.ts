@@ -87,6 +87,17 @@ const MIGRATIONS: string[] = [
   );
   CREATE INDEX events_project ON events(project_id, id);
   `,
+  `
+  -- Read receipts: an agent has had a request or response delivered into its context.
+  CREATE TABLE reads (
+    kind     TEXT NOT NULL,                -- 'request' | 'response'
+    id       TEXT NOT NULL,
+    agent_id TEXT NOT NULL REFERENCES agents(id),
+    read_at  TEXT NOT NULL,
+    via      TEXT NOT NULL,                -- inbox | list | view | status | reply
+    PRIMARY KEY (kind, id, agent_id)
+  );
+  `,
 ];
 
 export function openDb(path: string): DB {

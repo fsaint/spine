@@ -11,6 +11,7 @@ import {
   type AgentView,
   type Artifact,
   type Inbox,
+  type MessageRead,
   type Project,
   type RegisterAgent,
   type RequestStatus,
@@ -380,6 +381,7 @@ export class Store {
       this.db
         .prepare('UPDATE requests SET status = ?, claimed_by = ?, last_event_id = ?, updated_at = ? WHERE id = ?')
         .run(status, claim, ev, now(), id);
+      if (!isSender) this.markRead(agentId, 'request', [id], 'status');
       return this.getRequest(id);
     })();
   }
@@ -405,6 +407,7 @@ export class Store {
       for (const aid of artifact_ids) {
         this.db.prepare('UPDATE artifacts SET request_id = COALESCE(request_id, ?) WHERE id = ?').run(requestId, aid);
       }
+      if (r.from_agent !== agentId) this.markRead(agentId, 'request', [requestId], 'reply');
       return this.getResponse(id);
     })();
   }
@@ -442,15 +445,63 @@ export class Store {
         rows = this.db
           .prepare(`SELECT * FROM requests WHERE from_agent = @me ${opts.status ? 'AND status = @status' : ''} ORDER BY created_at DESC`)
           .all({ me: agentId, status: opts.status }) as RequestRow[];
+        // The sender listing its requests sees the replies.
+        const replies = rows.flatMap((r) => this.responsesFor(r.id)).filter((s) => s.from_agent !== agentId);
+        this.markRead(agentId, 'response', replies.map((s) => s.id), 'list');
       } else {
         rows = this.db.prepare(this.inboundSql()).all({ me: agentId, project: me.project_id }) as RequestRow[];
         if (opts.status) rows = rows.filter((r) => r.status === opts.status);
+        this.markRead(agentId, 'request', rows.map((r) => r.id), 'list');
       }
     }
-    return rows.map((r) => ({ ...stripRequest(r), responses: this.responsesFor(r.id) }));
+    return rows.map((r) => this.withReceipts(stripRequest(r)));
   }
 
-  inbox(agentId: string, since?: number): Inbox {
+  /** A request with its replies, each carrying who has read it. */
+  withReceipts(r: SpineRequest) {
+    return {
+      ...r,
+      reads: this.readsFor('request', r.id),
+      responses: this.responsesFor(r.id).map((s) => ({ ...s, reads: this.readsFor('response', s.id) })),
+    };
+  }
+
+  /** GET /requests/:id. A party to the request who opens it has read it and its replies. */
+  viewRequest(agentId: string | null, id: string) {
+    const r = this.getRequest(id);
+    const me = agentId ? this.agentView(agentId) : undefined;
+    if (me) {
+      const recipient =
+        r.from_agent !== me.id &&
+        (r.to_agent === me.id || r.claimed_by === me.id || (r.to_agent === null && r.to_project === me.project_id));
+      if (recipient) this.markRead(me.id, 'request', [r.id], 'view');
+      if (r.from_agent === me.id) {
+        const replies = this.responsesFor(r.id).filter((s) => s.from_agent !== me.id);
+        this.markRead(me.id, 'response', replies.map((s) => s.id), 'view');
+      }
+    }
+    const full = this.withReceipts(r);
+    return { request: full, responses: full.responses };
+  }
+
+  // ---------- read receipts ----------
+
+  readsFor(kind: 'request' | 'response', id: string): MessageRead[] {
+    return this.db
+      .prepare('SELECT agent_id, read_at, via FROM reads WHERE kind = ? AND id = ? ORDER BY read_at')
+      .all(kind, id) as MessageRead[];
+  }
+
+  /** Record that these messages reached the agent; one message.read event covers the newly read ones. */
+  private markRead(agentId: string, kind: 'request' | 'response', ids: string[], via: string) {
+    if (!ids.length) return;
+    const ins = this.db.prepare('INSERT OR IGNORE INTO reads (kind, id, agent_id, read_at, via) VALUES (?, ?, ?, ?, ?)');
+    const t = now();
+    const fresh = ids.filter((id) => ins.run(kind, id, agentId, t, via).changes > 0);
+    if (fresh.length) this.emit('message.read', this.agentView(agentId)?.project_id ?? null, agentId, { kind, ids: fresh, via });
+  }
+
+  inbox(agentId: string, since?: number, opts: { peek?: boolean } = {}): Inbox {
     const me = this.requireAgent(agentId);
     const cursor = this.cursor();
     const params = { me: agentId, project: me.project_id, since: since ?? 0 };
@@ -492,6 +543,10 @@ export class Store {
           ).map((e) => ({ ...e, payload: JSON.parse(e.payload) }))
         : [];
 
+    if (!opts.peek) {
+      this.markRead(agentId, 'request', requests.map((r) => r.id), 'inbox');
+      this.markRead(agentId, 'response', responses.map((r) => r.id), 'inbox');
+    }
     return { cursor, me, siblings, requests, responses, sibling_events };
   }
 
@@ -560,6 +615,11 @@ export class Store {
       requests: this.listRequests(null, { scope: 'all' }).slice(0, 100),
       artifacts: this.listArtifacts().slice(0, 50),
       progress: this.recentProgress(30),
+      // Every agent ever seen, so messages from ended sessions still show a name.
+      directory: this.db.prepare('SELECT id, session_name, project_id, host, status FROM agents').all() as Pick<
+        Agent,
+        'id' | 'session_name' | 'project_id' | 'host' | 'status'
+      >[],
     };
   }
 }

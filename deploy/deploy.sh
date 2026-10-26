@@ -25,11 +25,14 @@ mkdir -p "$DATA"
 cd "$APP"
 npm ci --omit=dev
 [ -f "$DATA/token" ] || (openssl rand -hex 24 > "$DATA/token" && chmod 600 "$DATA/token")
+# Read-only token for the /hud wall display (GET only).
+[ -f "$DATA/view-token" ] || (openssl rand -hex 24 > "$DATA/view-token" && chmod 600 "$DATA/view-token")
 TS=$(command -v tailscale || echo /Applications/Tailscale.app/Contents/MacOS/Tailscale)
 BIND=$("$TS" ip -4 | head -1)
 PLIST="$HOME/Library/LaunchAgents/com.spine.server.plist"
 sed -e "s#__NODE__#$(command -v node)#" -e "s#__APP__#$APP#g" -e "s#__DATA__#$DATA#g" \
     -e "s#__BIND__#127.0.0.1,::1,$BIND#" -e "s#__TOKEN__#$(cat "$DATA/token")#" \
+    -e "s#__VIEW_TOKEN__#$(cat "$DATA/view-token")#" \
     -e "s#__PUBLIC_URL__#https://$PUBLIC_HOST#" \
     deploy/com.spine.server.plist.template > "$PLIST"
 chmod 600 "$PLIST"
@@ -55,3 +58,4 @@ umask 077
 printf '{\n  "url": "https://%s",\n  "token": "%s"\n}\n' "$PUBLIC_HOST" "$TOKEN" > ~/.config/spine/config.json
 echo "wrote ~/.config/spine/config.json -> https://$PUBLIC_HOST"
 echo "dashboard: https://$PUBLIC_HOST/?token=<see config.json>"
+echo "HUD (read-only): https://$PUBLIC_HOST/hud?token=<ssh $HOST cat ~/spine-data/view-token>"

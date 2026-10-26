@@ -100,6 +100,13 @@ export interface SpineRequest {
   updated_at: string;
 }
 
+export interface MessageRead {
+  agent_id: string;
+  read_at: string;
+  /** How it reached the agent: inbox (hook or spine_inbox), list, view, status, reply. */
+  via: string;
+}
+
 export interface SpineResponse {
   id: string;
   request_id: string;

@@ -8,6 +8,7 @@ import { Store } from '../src/store.js';
 import { createApp } from '../src/app.js';
 
 const TOKEN = 'test-token';
+const VIEW = 'view-token';
 let dir: string;
 let store: Store;
 let app: ReturnType<typeof createApp>;
@@ -39,7 +40,7 @@ async function agent(id: string, opts: { cwd?: string; remote?: string | null; n
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'spine-test-'));
   store = new Store(openDb(':memory:'), dir);
-  app = createApp(store, { token: TOKEN, publicUrl: 'https://spine.example', pluginZip: Buffer.from('PK-fake-zip') });
+  app = createApp(store, { token: TOKEN, viewToken: VIEW, publicUrl: 'https://spine.example', pluginZip: Buffer.from('PK-fake-zip') });
 });
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
@@ -77,6 +78,25 @@ describe('auth', () => {
     const link = await app.request(`/?token=${TOKEN}`, { headers: { accept: 'text/html' } });
     expect(link.status).toBe(303);
     expect(link.headers.get('location')).toBe('/');
+  });
+
+  it('lets the view token read but never write', async () => {
+    await agent('a1');
+    const hud = await app.request('/hud', { headers: { authorization: `Bearer ${VIEW}` } });
+    expect(hud.status).toBe(200);
+    expect(await hud.text()).toContain('Spine HUD');
+    expect((await client(null, VIEW).listAgents()).agents).toHaveLength(1);
+    const snap = await app.request('/api/snapshot', { headers: { authorization: `Bearer ${VIEW}` } });
+    expect(snap.status).toBe(200);
+    await expect(client('a1', VIEW).progress('x')).rejects.toMatchObject({ status: 403 });
+    await expect(client('a1', VIEW).patchSelf({ waiting: 'x' })).rejects.toMatchObject({ status: 403 });
+
+    const login = await app.request('/login', { method: 'POST', body: new URLSearchParams({ token: VIEW }) });
+    expect(login.status).toBe(303);
+    expect(login.headers.get('location')).toBe('/hud');
+    const cookie = login.headers.get('set-cookie')!.split(';')[0]!;
+    const post = await app.request('/progress', { method: 'POST', headers: { cookie, 'x-spine-session': 'a1' }, body: '{"message":"x"}' });
+    expect(post.status).toBe(403);
   });
 
   it('requires a registered session for self routes', async () => {
@@ -158,6 +178,48 @@ describe('registration and projects', () => {
 });
 
 describe('requests', () => {
+  it('tracks read receipts: unread until delivered, peek does not count', async () => {
+    const a = await agent('a1');
+    const b = await agent('b1', { remote: 'git@github.com:fsaint/helm.git', cwd: '/x/helm', name: 'helm@main' });
+    const { request } = await a.delegate({ to: 'b1', what: 'do x', why: 'y', done: 'z' });
+    const unread = () => store.listRequests(null, { scope: 'all' }).find((r) => r.id === request.id)!;
+    expect(unread().reads).toEqual([]);
+
+    await b.inbox(undefined, { peek: true });
+    expect(unread().reads).toEqual([]);
+
+    await b.inbox();
+    expect(unread().reads).toMatchObject([{ agent_id: 'b1', via: 'inbox' }]);
+    await b.inbox(); // idempotent
+    expect(unread().reads).toHaveLength(1);
+
+    const { response } = await b.respond(request.id, 'done', []);
+    expect(unread().responses[0]!.reads).toEqual([]);
+    await a.inbox();
+    expect(unread().responses[0]!.reads).toMatchObject([{ agent_id: 'a1', via: 'inbox' }]);
+
+    const snap = store.snapshot();
+    expect(snap.directory.map((d) => d.id).sort()).toEqual(['a1', 'b1']);
+    const types = store.db.prepare(`SELECT payload FROM events WHERE type = 'message.read'`).all() as { payload: string }[];
+    expect(types.map((t) => JSON.parse(t.payload))).toEqual([
+      { kind: 'request', ids: [request.id], via: 'inbox' },
+      { kind: 'response', ids: [response.id], via: 'inbox' },
+    ]);
+  });
+
+  it('marks a request read when the recipient accepts or opens it', async () => {
+    const a = await agent('a1');
+    await agent('b1', { remote: 'git@github.com:fsaint/helm.git', cwd: '/x/helm' });
+    const b2 = await agent('b2', { remote: 'git@github.com:fsaint/helm.git', cwd: '/x/helm' });
+    const { request } = await a.delegate({ to: 'github.com/fsaint/helm', what: 'x', why: '', done: '' });
+    await b2.setRequestStatus(request.id, 'accepted');
+    const r = store.listRequests(null, { scope: 'all' })[0]!;
+    expect(r.reads).toMatchObject([{ agent_id: 'b2', via: 'status' }]);
+    // the sender opening its own request is not a read
+    await app.request(`/requests/${request.id}`, { headers: { authorization: `Bearer ${TOKEN}`, 'x-spine-session': 'a1' } });
+    expect(store.listRequests(null, { scope: 'all' })[0]!.reads).toHaveLength(1);
+  });
+
   it('delegates to an agent, responds, and the sender sees the response in its inbox', async () => {
     const a = await agent('s-a');
     const b = await agent('s-b', { cwd: '/Users/f/git/other', remote: 'git@github.com:fsaint/other.git' });

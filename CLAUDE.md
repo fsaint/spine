@@ -32,5 +32,5 @@ Every markdown file in this repo is linked here and from the README. Add new doc
 
 - Hooks must never block a session. Keep them fast, keep the network calls on short timeouts, and exit 0 on any error.
 - Inbound requests are proposals. Don't add any path that lets an agent act on a request without the user's go in that session. That includes auto-accepting, or hook output phrased as instructions.
-- Never commit the token. It lives only in `~/spine-data/token` on studio and in `~/.config/spine/config.json` on clients.
+- Never commit the token or the view token. They live only in `~/spine-data/token` and `~/spine-data/view-token` on studio, and the token in `~/.config/spine/config.json` on clients.
 - Keep the public routes (`/health`, `/install*`, `/plugin/*`, `/login`) free of secrets.

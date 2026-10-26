@@ -15,10 +15,13 @@ import {
 } from '@spine/shared';
 import { HttpError, type Store } from './store.js';
 import { DASHBOARD_HTML, LOGIN_HTML } from './dashboard.js';
+import { HUD_HTML } from './hud.js';
 import { installHtml, installPrompt } from './install.js';
 
 export interface AppOptions {
   token: string | null;
+  /** Optional read-only token: GET/HEAD only, for wall displays like /hud. */
+  viewToken?: string | null;
   /** External base URL when behind a proxy; artifact links are built from it. */
   publicUrl?: string | null;
   /** Zipped plugin directory, served publicly at /plugin/spine.zip. */
@@ -95,13 +98,22 @@ export function createApp(store: Store, opts: AppOptions) {
   const setSession = (c: Context, token: string) =>
     setCookie(c, 'spine_token', token, { httpOnly: true, secure: isSecure(c), sameSite: 'Lax', path: '/', maxAge: 31536000 });
 
+  const role = (presented: string | undefined): 'full' | 'view' | null => {
+    if (!presented) return null;
+    if (opts.token && safeEqual(presented, opts.token)) return 'full';
+    if (opts.viewToken && safeEqual(presented, opts.viewToken)) return 'view';
+    return null;
+  };
+
   // Dashboard sign-in: paste the token once, get a cookie.
   app.post('/login', async (c) => {
     const form = await c.req.parseBody();
     const token = typeof form.token === 'string' ? form.token.trim() : '';
-    if (!opts.token || safeEqual(token, opts.token)) {
+    const r = role(token);
+    if (!opts.token || r) {
       if (opts.token) setSession(c, token);
-      return c.redirect('/', 303);
+      // The read-only token only makes sense on the HUD.
+      return c.redirect(r === 'view' ? '/hud' : '/', 303);
     }
     return c.html(LOGIN_HTML('That token is not right.'), 401);
   });
@@ -113,10 +125,14 @@ export function createApp(store: Store, opts: AppOptions) {
       const query = c.req.query('token');
       const cookie = getCookie(c, 'spine_token');
       const presented = header ?? query ?? cookie;
-      if (!presented || !safeEqual(presented, opts.token)) {
+      const r = role(presented);
+      if (!r) {
         const wantsHtml = c.req.method === 'GET' && (c.req.header('accept') ?? '').includes('text/html');
         if (wantsHtml) return c.html(LOGIN_HTML(query ? 'That token is not right.' : null), 401);
         return c.json({ error: 'unauthorized' }, 401);
+      }
+      if (r === 'view' && c.req.method !== 'GET' && c.req.method !== 'HEAD') {
+        return c.json({ error: 'read-only token' }, 403);
       }
       if (query) {
         // ?token= link: set the cookie, then drop the token from the address bar.
@@ -193,8 +209,7 @@ export function createApp(store: Store, opts: AppOptions) {
   );
 
   app.get('/requests/:id', (c) => {
-    const request = store.getRequest(c.req.param('id'));
-    return c.json({ request, responses: store.responsesFor(request.id) });
+    return c.json(store.viewRequest(c.get('session'), c.req.param('id')));
   });
 
   app.patch('/requests/:id', async (c) => {
@@ -209,7 +224,8 @@ export function createApp(store: Store, opts: AppOptions) {
 
   app.get('/inbox', (c) => {
     const since = c.req.query('since');
-    return c.json(store.inbox(c.get('session')!, since !== undefined ? Number(since) : undefined));
+    // peek=1 reads without marking anything as read (e.g. spine_whoami).
+    return c.json(store.inbox(c.get('session')!, since !== undefined ? Number(since) : undefined, { peek: c.req.query('peek') === '1' }));
   });
 
   // ---------- artifacts ----------
@@ -277,6 +293,7 @@ export function createApp(store: Store, opts: AppOptions) {
 
   app.get('/api/snapshot', (c) => c.json(store.snapshot()));
   app.get('/', (c) => c.html(DASHBOARD_HTML));
+  app.get('/hud', (c) => c.html(HUD_HTML));
 
   return app;
 }

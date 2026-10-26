@@ -21716,8 +21716,13 @@ var SpineClient = class {
       artifact_ids
     });
   }
-  inbox(since) {
-    return this.call("GET", `/inbox${since !== void 0 ? `?since=${since}` : ""}`);
+  /** Fetching the inbox marks what it returns as read; `peek` doesn't. */
+  inbox(since, opts = {}) {
+    const q = new URLSearchParams();
+    if (since !== void 0) q.set("since", String(since));
+    if (opts.peek) q.set("peek", "1");
+    const qs = q.toString();
+    return this.call("GET", `/inbox${qs ? `?${qs}` : ""}`);
   }
   putArtifact(body) {
     return this.call("POST", "/artifacts", body);
@@ -21817,7 +21822,7 @@ server.tool(
   "Show which Spine agent this session is, its project, and the other live agents in the same project.",
   {},
   () => run(async (c) => {
-    const inbox = await c.inbox();
+    const inbox = await c.inbox(void 0, { peek: true });
     return { me: inbox.me, siblings: inbox.siblings, dashboard: c.url };
   })
 );

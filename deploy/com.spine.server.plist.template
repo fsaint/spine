@@ -12,6 +12,7 @@
     <key>SPINE_HOST</key><string>__BIND__</string>
     <key>SPINE_PORT</key><string>7700</string>
     <key>SPINE_TOKEN</key><string>__TOKEN__</string>
+    <key>SPINE_VIEW_TOKEN</key><string>__VIEW_TOKEN__</string>
     <key>SPINE_PUBLIC_URL</key><string>__PUBLIC_URL__</string>
   </dict>
   <key>RunAtLoad</key><true/>

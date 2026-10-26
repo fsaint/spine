@@ -47,6 +47,17 @@ export const DASHBOARD_HTML = /* html */ `<!doctype html>
   .filters { display: flex; gap: 6px; margin-bottom: 8px; flex-wrap: wrap; }
   .filters button { font: inherit; font-size: 12px; background: none; border: 1px solid var(--line); color: var(--ink); border-radius: 6px; padding: 2px 8px; cursor: pointer; }
   .filters button.on { border-color: var(--accent); color: var(--accent); }
+  .msg { padding: 10px 0; border-top: 1px solid var(--line); }
+  .msg:first-child { border-top: 0; }
+  .msg .head { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+  .msg .arrow { color: var(--muted); }
+  .msg .kind { font-size: 10px; font-weight: 700; letter-spacing: 0.08em; color: var(--muted); }
+  .msg .content { margin: 6px 0 0; padding: 8px 10px; border-radius: 6px; background: var(--bg); white-space: pre-wrap; overflow-wrap: anywhere; }
+  .msg .content .what { font-weight: 600; }
+  .msg .receipt { font-size: 12px; color: var(--muted); margin-top: 4px; }
+  .msg.unread .content { border-left: 3px solid var(--wait); }
+  .unread-pill { color: var(--wait); }
+  .read-pill { color: var(--ok); }
   dialog { width: min(1000px, 96vw); height: 86vh; padding: 0; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--ink); }
   dialog .bar { display: flex; justify-content: space-between; align-items: center; padding: 8px 12px; border-bottom: 1px solid var(--line); }
   dialog iframe { width: 100%; height: calc(100% - 42px); border: 0; background: #fff; }
@@ -54,9 +65,13 @@ export const DASHBOARD_HTML = /* html */ `<!doctype html>
 </style>
 </head>
 <body>
-<header><h1>Spine</h1><span id="live" class="live">connecting…</span></header>
+<header><h1>Spine</h1><span id="live" class="live">connecting…</span><a href="/hud" style="margin-left:auto;font-size:12px">HUD</a></header>
 <main>
   <section id="waiting" class="waiting"><h2>Waiting on you</h2><div id="waiting-list"></div></section>
+  <section><h2>Messages <span id="msg-count" class="muted" style="text-transform:none;letter-spacing:0"></span></h2>
+    <div class="filters" id="msg-filters"></div>
+    <div id="messages"></div>
+  </section>
   <div class="grid2">
     <section><h2>Projects &amp; agents</h2><div id="projects"></div></section>
     <section><h2>Recent progress</h2><div id="progress"></div></section>
@@ -81,12 +96,39 @@ const ago = (iso) => {
 };
 let state = null;
 let reqFilter = 'open';
+let msgFilter = 'all';
 const OPEN = ['proposed', 'accepted', 'in_progress'];
 
 function agentLabel(id) {
-  const a = state.agents.find((x) => x.id === id);
-  if (!a) return '<span class="mono muted">' + esc(id.slice(0, 8)) + '</span>';
-  return esc(a.session_name || a.project_name) + ' <span class="mono muted">' + esc(a.id.slice(0, 8)) + '</span>';
+  // directory has every agent ever seen, so ended senders still get a name
+  const a = state.agents.find((x) => x.id === id) || (state.directory || []).find((x) => x.id === id);
+  if (!a) return '<span class="mono muted">' + esc(String(id).slice(0, 8)) + '</span>';
+  const off = a.status === 'offline' ? ' <span class="muted">(ended)</span>' : '';
+  return esc(a.session_name || a.project_name || projectName(a.project_id)) + ' <span class="mono muted">' + esc(a.id.slice(0, 8)) + '</span>' + off;
+}
+
+// Requests and replies as one stream of messages, newest first.
+function messages() {
+  const out = [];
+  for (const r of state.requests) {
+    out.push({ kind: 'request', id: r.id, at: r.created_at, from: r.from_agent, r: r,
+      to: r.to_agent ? agentLabel(r.to_agent) : projectName(r.to_project) + ' <span class="muted">(project)</span>',
+      reads: (r.reads || []).filter((x) => x.agent_id !== r.from_agent) });
+    for (const s of r.responses) {
+      out.push({ kind: 'reply', id: s.id, at: s.created_at, from: s.from_agent, r: r, s: s,
+        to: s.from_agent === r.from_agent ? (r.to_agent ? agentLabel(r.to_agent) : projectName(r.to_project)) : agentLabel(r.from_agent),
+        reads: (s.reads || []).filter((x) => x.agent_id !== s.from_agent) });
+    }
+  }
+  return out.sort((a, b) => b.at.localeCompare(a.at));
+}
+function receipt(m) {
+  if (!m.reads.length) return '<span class="pill unread-pill">unread</span>';
+  return '<span class="pill read-pill">read</span>';
+}
+function receiptDetail(m) {
+  if (!m.reads.length) return 'Not delivered to the recipient yet. It is delivered on their next prompt, or when they check their inbox.';
+  return 'Read by ' + m.reads.map((x) => agentLabel(x.agent_id) + ' ' + ago(x.read_at) + ' ago <span class="muted">(' + esc(x.via) + ')</span>').join(', ');
 }
 function projectName(id) {
   const p = state.projects.find((x) => x.id === id);
@@ -121,6 +163,25 @@ function render() {
     '<div class="row"><span class="muted">' + ago(p.created_at) + '</span><span class="name">' + projectName(p.project_id) +
     '</span><span>' + esc(p.message) + '</span></div>').join('') : '<div class="empty">Nothing yet.</div>';
 
+  const msgs = messages();
+  const unreadCount = msgs.filter((m) => !m.reads.length).length;
+  $('msg-count').textContent = msgs.length ? '· ' + msgs.length + ' total, ' + unreadCount + ' unread' : '';
+  $('msg-filters').innerHTML = ['all', 'unread', 'requests', 'replies'].map((f) => '<button data-mf="' + f + '" class="' + (f === msgFilter ? 'on' : '') + '">' + f + '</button>').join('');
+  const shownMsgs = msgs.filter((m) => msgFilter === 'all' ? true : msgFilter === 'unread' ? !m.reads.length : msgFilter === 'requests' ? m.kind === 'request' : m.kind === 'reply');
+  $('messages').innerHTML = shownMsgs.length ? shownMsgs.slice(0, 60).map((m) => {
+    const content = m.kind === 'request'
+      ? '<div class="what">' + esc(m.r.what) + '</div>' + (m.r.why ? '<div><span class="muted">Why:</span> ' + esc(m.r.why) + '</div>' : '') +
+        (m.r.done_criteria ? '<div><span class="muted">Done when:</span> ' + esc(m.r.done_criteria) + '</div>' : '')
+      : '<div class="muted">Re: ' + esc(m.r.what) + '</div>' + esc(m.s.body) +
+        m.s.artifact_ids.map((id) => ' <a href="#" data-art="' + esc(id) + '">' + esc(id) + '</a>').join('');
+    return '<div class="msg' + (m.reads.length ? '' : ' unread') + '"><div class="head">' + receipt(m) +
+      '<span class="kind">' + (m.kind === 'request' ? 'REQUEST' : 'REPLY') + '</span>' +
+      '<span class="name">' + agentLabel(m.from) + '</span><span class="arrow">→</span><span class="name">' + m.to + '</span>' +
+      (m.kind === 'request' ? '<span class="pill r-' + m.r.status + '">' + m.r.status.replace('_', ' ') + '</span>' : '') +
+      '<span class="muted">' + ago(m.at) + ' ago</span></div>' +
+      '<div class="content">' + content + '</div><div class="receipt">' + receiptDetail(m) + '</div></div>';
+  }).join('') : '<div class="empty">' + (msgFilter === 'unread' ? 'Nothing unread.' : 'No messages yet.') + '</div>';
+
   const filters = ['open', 'all', 'done'];
   $('req-filters').innerHTML = filters.map((f) => '<button data-f="' + f + '" class="' + (f === reqFilter ? 'on' : '') + '">' + f + '</button>').join('');
   const reqs = state.requests.filter((r) => reqFilter === 'all' ? true : reqFilter === 'open' ? OPEN.includes(r.status) : !OPEN.includes(r.status));
@@ -141,6 +202,8 @@ function render() {
 }
 
 document.addEventListener('click', (e) => {
+  const mf = e.target.closest('[data-mf]');
+  if (mf) { msgFilter = mf.dataset.mf; render(); return; }
   const f = e.target.closest('[data-f]');
   if (f) { reqFilter = f.dataset.f; render(); return; }
   const art = e.target.closest('[data-art]');
@@ -173,7 +236,7 @@ function connect() {
   es.onerror = () => { $('live').textContent = 'reconnecting…'; $('live').classList.remove('on'); };
   es.onmessage = scheduleRefresh;
   for (const t of ['project.created', 'agent.registered', 'agent.updated', 'agent.ended', 'progress', 'request.created',
-    'request.updated', 'request.released', 'response.created', 'artifact.created']) es.addEventListener(t, scheduleRefresh);
+    'request.updated', 'request.released', 'response.created', 'artifact.created', 'message.read']) es.addEventListener(t, scheduleRefresh);
 }
 refresh().then(connect);
 setInterval(() => state && render(), 30000);

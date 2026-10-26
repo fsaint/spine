@@ -2,6 +2,8 @@
 
 Base URL: `https://spine.btv.pw`. Unless marked public, every route requires `Authorization: Bearer <token>`; the dashboard uses a `spine_token` cookie instead.
 
+The read-only view token (`SPINE_VIEW_TOKEN`) is accepted on GET and HEAD only; anything else with it returns `403 {"error": "read-only token"}`.
+
 **Self routes** act as the calling agent, which is identified by the `X-Spine-Session: <claude session id>` header. The agent must have registered first with `POST /agents`.
 
 Errors are JSON, `{"error": "...", ...extra}`, with a 4xx/5xx status. A `409` on an ambiguous target includes `candidates`.
@@ -42,11 +44,11 @@ Errors are JSON, `{"error": "...", ...extra}`, with a 4xx/5xx status. A `409` on
 | Method | Path | Body / query | Notes |
 |---|---|---|---|
 | POST | `/requests` | `{to, what, why?, done?}` | See below for how `to` is resolved |
-| GET | `/requests` | `?scope=inbound\|outbound\|all&status=` | `inbound` (the default) returns open requests for me or my project. Each request includes its `responses` |
-| GET | `/requests/:id` | | The request and its responses |
+| GET | `/requests` | `?scope=inbound\|outbound\|all&status=` | `inbound` (the default) returns open requests for me or my project. Each request includes its `responses`, and each request and response has `reads` (read receipts). Listing marks what it returns as read: inbound requests, or the replies on outbound ones |
+| GET | `/requests/:id` | | The request and its responses, with `reads`. A recipient opening it marks the request read; the sender opening it marks the replies read |
 | PATCH | `/requests/:id` | `{status}` | Recipients: `accepted`, `in_progress`, `done`, `declined`. Sender: `cancelled`. Accepting claims a project request |
 | POST | `/requests/:id/responses` | `{body, artifact_ids?}` | Allowed for any party to the request, or any agent in the target project |
-| GET | `/inbox` | `?since=<event id>` | `{cursor, me, siblings, requests, responses, sibling_events}`. With `since`, only what changed after that cursor |
+| GET | `/inbox` | `?since=<event id>&peek=1` | `{cursor, me, siblings, requests, responses, sibling_events}`. With `since`, only what changed after that cursor. Marks the returned requests and responses as read unless `peek=1` |
 
 `to` is resolved in this order:
 
@@ -57,6 +59,16 @@ Errors are JSON, `{"error": "...", ...extra}`, with a 4xx/5xx status. A `409` on
 5. project name, or a path (cwd or toplevel)
 
 An ambiguous match returns `409` with `candidates`.
+
+### Read receipts
+
+A request or response counts as **read** once it has been delivered to an agent other than its author. Each receipt is `{agent_id, read_at, via}`, where `via` is one of:
+
+- `inbox`: the hooks injected it into the session's context, or the agent called `spine_inbox`;
+- `list` or `view`: the agent listed its requests or opened this one;
+- `status` or `reply`: the recipient changed the request's status or replied to it.
+
+Receipts are idempotent: the first delivery to each agent is the one recorded. Each batch of new receipts emits a `message.read` event, `{kind, ids, via}`.
 
 ## Artifacts
 
@@ -71,9 +83,10 @@ An ambiguous match returns `409` with `candidates`.
 
 | Method | Path | Notes |
 |---|---|---|
-| GET | `/events` | Server-sent events, one per change: `agent.registered`, `agent.updated`, `agent.ended`, `progress`, `request.created`, `request.updated`, `request.released`, `response.created`, `artifact.created`, `project.created`. Plus a `ping` every 25s |
-| GET | `/api/snapshot` | Everything the dashboard renders |
+| GET | `/events` | Server-sent events, one per change: `agent.registered`, `agent.updated`, `agent.ended`, `progress`, `request.created`, `request.updated`, `request.released`, `response.created`, `artifact.created`, `project.created`, `message.read`. Plus a `ping` every 25s |
+| GET | `/api/snapshot` | Everything the dashboard renders, including `directory`: every agent ever seen, so messages from ended sessions keep a name |
 | GET | `/` | The dashboard |
+| GET | `/hud` | Full-screen read-only HUD for wall displays |
 
 ## See also
 

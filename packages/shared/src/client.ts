@@ -120,8 +120,13 @@ export class SpineClient {
       artifact_ids,
     });
   }
-  inbox(since?: number) {
-    return this.call<Inbox>('GET', `/inbox${since !== undefined ? `?since=${since}` : ''}`);
+  /** Fetching the inbox marks what it returns as read; `peek` doesn't. */
+  inbox(since?: number, opts: { peek?: boolean } = {}) {
+    const q = new URLSearchParams();
+    if (since !== undefined) q.set('since', String(since));
+    if (opts.peek) q.set('peek', '1');
+    const qs = q.toString();
+    return this.call<Inbox>('GET', `/inbox${qs ? `?${qs}` : ''}`);
   }
   putArtifact(body: {
     name: string;

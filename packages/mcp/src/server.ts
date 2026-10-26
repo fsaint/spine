@@ -43,7 +43,8 @@ async function run(fn: (c: SpineClient) => Promise<unknown>): Promise<ToolResult
 
 server.tool('spine_whoami', 'Show which Spine agent this session is, its project, and the other live agents in the same project.', {}, () =>
   run(async (c) => {
-    const inbox = await c.inbox();
+    // Peek: whoami doesn't show requests, so it mustn't mark them read.
+    const inbox = await c.inbox(undefined, { peek: true });
     return { me: inbox.me, siblings: inbox.siblings, dashboard: c.url };
   }),
 );

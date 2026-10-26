@@ -20,7 +20,7 @@ A coordination backend for AI agents, plus a Claude Code plugin that connects ev
 | Path | What |
 |---|---|
 | `packages/shared` | types, zod schemas, git-remote normalization, HTTP client, session resolution |
-| `packages/server` | Hono + SQLite API, SSE `/events`, dashboard at `/` |
+| `packages/server` | Hono + SQLite API, SSE `/events`, dashboard at `/`, read-only HUD at `/hud` |
 | `packages/hooks` | the lifecycle hook (bundled to `plugin/dist/hook.js`) |
 | `packages/mcp` | the MCP server (bundled to `plugin/dist/mcp.js`) |
 | `plugin/` | the Claude Code plugin: hooks, MCP, `spine` skill, `/spine:status`, `/spine:inbox`, `/spine:send` |
@@ -50,6 +50,7 @@ This builds, rsyncs to `studio:~/spine`, and installs a launchd service on port 
 `SPINE_PUBLIC_HOST` overrides the domain.
 
 - Dashboard: `https://spine.btv.pw` (sign in with the token once; a cookie keeps you signed in)
+- HUD: `https://spine.btv.pw/hud`, a read-only full-screen display. Sign in with the view token (`~/spine-data/view-token` on studio) and that browser can only read.
 - Tailscale: `http://studio.curl-newton.ts.net:7700`
 
 ## Install the plugin
