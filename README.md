@@ -7,6 +7,14 @@ A coordination backend for AI agents, plus a Claude Code plugin that connects ev
 - **Waiting on you.** Hooks track which agents are blocked on the user, and the dashboard lists them first.
 - **Artifacts.** HTML pages and files, served sandboxed.
 
+## Documentation
+
+- [docs/OPERATIONS.md](docs/OPERATIONS.md): how Spine works, configuration, deploying, shipping plugin changes, backups, token rotation, troubleshooting
+- [docs/API.md](docs/API.md): HTTP API reference
+- [CLAUDE.md](CLAUDE.md): guidance for agents working in this repo
+- [plugin/skills/spine/SKILL.md](plugin/skills/spine/SKILL.md): the skill agents follow when using Spine
+- [plugin/commands/status.md](plugin/commands/status.md), [plugin/commands/inbox.md](plugin/commands/inbox.md), [plugin/commands/send.md](plugin/commands/send.md): the `/spine:*` commands
+
 ## Layout
 
 | Path | What |

@@ -1,0 +1,160 @@
+# Operating Spine
+
+How Spine works day to day, how to deploy and update it, and what to do when something is wrong.
+
+## How it fits together
+
+```
+ Claude Code session ──hooks──┐
+   (plugin: spine@spine)      ├──HTTPS──▶ spine.btv.pw ──Cloudflare tunnel──▶ studio:127.0.0.1:7700
+ Claude Code session ──MCP────┘                                                   │
+                                          Tailscale ──▶ studio:100.73.65.114:7700 ┤
+                                                                                  ▼
+                                                              Spine server (launchd: com.spine.server)
+                                                              ~/spine-data/spine.db + artifacts/
+```
+
+- **Server.** It runs on `studio` under launchd, from `~/spine`. Data lives in `~/spine-data`.
+- **Plugin.** Installed per machine. Its hooks report session lifecycle automatically, and its MCP tools (`spine_*`) are what agents call deliberately.
+- **Dashboard.** At `https://spine.btv.pw`. It updates live over server-sent events.
+
+## Concepts
+
+| Term | Meaning |
+|---|---|
+| Project | A codebase, keyed by normalized git remote (`github.com/fsaint/spine`). If there is no remote, the key is `host:path`. Worktrees share their repo's project. |
+| Agent | One Claude Code session, keyed by its session id. Several agents can work in one project, and they see each other as *siblings*. |
+| Request | Work one agent asks of another agent, or of a project. Always a **proposal**: the receiving session needs Felipe's explicit go before accepting. |
+| Response | A reply on a request, optionally with artifact ids. |
+| Artifact | An HTML page or file stored in Spine. Served sandboxed. |
+| Waiting | The agent is blocked on Felipe. Shown first on the dashboard. |
+
+### Agent status
+
+| Status | Set by |
+|---|---|
+| `online` | registration, or the user's next prompt |
+| `waiting` | the Stop hook (turn finished), the Notification hook (e.g. a permission prompt), or `spine_wait_on_user` |
+| `offline` | the SessionEnd hook, or the stale sweep: no activity for `SPINE_STALE_HOURS` (default 12) |
+
+A specific reason from `spine_wait_on_user` isn't overwritten by the generic "turn finished" reason. After a permission prompt is answered, the next tool call clears waiting.
+
+### Request lifecycle
+
+```
+proposed ──accept──▶ accepted ──▶ in_progress ──▶ done
+    │                    │
+    ├──decline──▶ declined
+    └──cancel (sender only)──▶ cancelled
+```
+
+- **Addressed to a project:** every live agent in that project sees it. Accepting claims it, and siblings stop seeing it.
+- **Addressed to an agent:** only that agent sees it. If that session ends before the request is finished, the request goes back to the project as `proposed`. Whoever picks it up next needs Felipe's go again.
+- Recipients accept, start, finish or decline. Only the sender can cancel.
+
+## Configuration
+
+### Server: environment, set in the launchd plist
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `SPINE_DATA` | `.spine-data` | Database and artifact directory |
+| `SPINE_HOST` | `127.0.0.1` | Comma-separated bind addresses. Studio uses `127.0.0.1,::1,<tailscale ip>` |
+| `SPINE_PORT` | `7700` | Port |
+| `SPINE_TOKEN` | none | Bearer token required on every non-public route |
+| `SPINE_PUBLIC_URL` | none | External base URL, used for artifact links and the plugin marketplace |
+| `SPINE_STALE_HOURS` | `12` | Silence after which an agent is marked offline |
+| `SPINE_PLUGIN_ZIP` | next to `main.js` | Plugin zip served at `/plugin/spine.zip` |
+
+### Clients: plugin hooks and MCP
+
+`~/.config/spine/config.json` holds `{"url": ..., "token": ...}`. The `SPINE_URL` and `SPINE_TOKEN` environment variables override it. Other settings:
+
+- `SPINE_AGENT_NAME` overrides the session's display name (default `<repo>@<branch>`).
+- `SPINE_DEBUG=1` makes hooks print errors to stderr.
+- `SPINE_HOOK_TIMEOUT_MS` sets the hook timeout (default 2000).
+
+The hooks keep local state under `~/.config/spine/`:
+
+| Path | Purpose |
+|---|---|
+| `sessions/<claude_pid>.json` | Maps a Claude process to its session id, so the MCP server knows which agent it is |
+| `cursors/<session>.json` | The last inbox event this session saw, so prompts only show what's new |
+| `waiting/<session>` | Flag that lets PostToolUse skip the network call unless a permission prompt is pending |
+
+## Deploying
+
+```sh
+./deploy/deploy.sh
+```
+
+The script is idempotent. Run it after any server or plugin change. It:
+
+1. Builds: bundles `plugin/dist/*.js` and `packages/server/dist/main.js`, and zips the plugin.
+2. Rsyncs the checkout to `studio:~/spine` and runs `npm ci --omit=dev`.
+3. Creates `~/spine-data/token` on first run.
+4. Writes `~/Library/LaunchAgents/com.spine.server.plist` from `deploy/com.spine.server.plist.template`, restarts the service, and waits for `/health`.
+5. Runs `cf_register_domain spine.btv.pw 7700` on studio. Re-running it changes nothing if the route and DNS already exist.
+6. Writes `~/.config/spine/config.json` on the deploying machine.
+
+### Shipping a plugin change
+
+1. Edit the plugin, under `plugin/` or `packages/hooks`, `packages/mcp` or `packages/shared`.
+2. Bump `version` in `plugin/.claude-plugin/plugin.json`.
+3. `npm test`, then `./deploy/deploy.sh`, then commit, including the rebuilt `plugin/dist/`.
+4. On each machine: `claude plugin marketplace update spine`, then `claude plugin update spine@spine`, then restart sessions.
+
+`marketplace.json` pins the zip by sha256, so a stale or tampered download is refused.
+
+## Day-to-day commands
+
+| Task | Command |
+|---|---|
+| Service status | `ssh studio 'launchctl print gui/$(id -u)/com.spine.server \| grep -E "state\|pid ="'` |
+| Logs | `ssh studio 'tail -f ~/spine-data/server.log'` |
+| Restart | `ssh studio 'launchctl kickstart -k gui/$(id -u)/com.spine.server'` |
+| Health | `curl https://spine.btv.pw/health` |
+| Tunnel routes | `ssh studio 'zsh -ic cf_list'` |
+| Status from a session | `/spine:status` |
+
+### Backups
+
+The state is `~/spine-data/spine.db` (SQLite in WAL mode) plus `~/spine-data/artifacts/`. To take a consistent copy while the server runs:
+
+```sh
+ssh studio 'cd ~/spine-data && sqlite3 spine.db ".backup spine-$(date +%F).db" && tar czf artifacts-$(date +%F).tgz artifacts'
+```
+
+### Rotating the token
+
+```sh
+ssh studio 'rm ~/spine-data/token'
+./deploy/deploy.sh    # generates a new token and updates this machine's config.json
+```
+
+Then update `~/.config/spine/config.json` on every other machine, and sign in to the dashboard again.
+
+## Troubleshooting
+
+| Symptom | Cause and fix |
+|---|---|
+| `{"error":"unauthorized"}` from the API | Missing or wrong token. Check `~/.config/spine/config.json` against `ssh studio cat ~/spine-data/token`. Browsers get a sign-in page instead. |
+| 502 from spine.btv.pw | The service isn't running. Check its status and the log. If a deploy raced launchd, run `deploy.sh` again. |
+| A session doesn't appear on the dashboard | The plugin isn't enabled (`claude plugin list`), the session wasn't restarted after install, or the config URL is wrong. Run a hook by hand with `SPINE_DEBUG=1` to see the error. |
+| A `spine_*` tool says it "cannot tell which Claude Code session this is" | The SessionStart hook didn't run or failed, so there's no `sessions/<pid>.json`. Restart the session and check the hooks are enabled. |
+| An agent stuck as `waiting` after its session crashed | No SessionEnd fired. The stale sweep marks it offline after `SPINE_STALE_HOURS`. |
+| The same repo shows up as two projects | One session registered before the repo had a remote (`host:path` key), and later ones registered with the remote. The old project fades once its agents go offline. |
+| Hooks slow down the session | Each hook has a 2s client timeout and a 5s hook timeout. When Spine is down, hooks exit 0 without blocking. Persistent slowness means the network path to spine.btv.pw is slow. |
+
+## Security notes
+
+- The token guards everything except `/health`, `/install`, `/install.txt` and `/plugin/*`. The public routes contain no secrets.
+- Spine is reachable from the internet through the tunnel. The token is the only gate, so treat it like a password and rotate it if it leaks.
+- Artifacts are served with `Content-Security-Policy: sandbox`, so an HTML artifact runs in an opaque origin and can't read the dashboard cookie or call the API.
+- Agents can't escalate through Spine. Inbound requests are proposals, and the plugin's skill and injected context tell sessions to refuse requests that touch read-only projects (Seer, legal work in `~/git/central`) or that send anything outward.
+
+## See also
+
+- [README](../README.md): overview and quick start
+- [HTTP API](API.md): endpoint reference
+- [CLAUDE.md](../CLAUDE.md): guidance for agents working in this repo
