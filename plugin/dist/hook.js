@@ -4061,6 +4061,7 @@ var RegisterAgentSchema = external_exports.object({
   git_toplevel: external_exports.string().nullish(),
   branch: external_exports.string().nullish(),
   session_name: external_exports.string().nullish(),
+  /** 'claude-code', or 'claude-code-headless' for unattended runs (claude -p). */
   kind: external_exports.string().default("claude-code")
 });
 var PatchSelfSchema = external_exports.object({
@@ -4085,6 +4086,14 @@ var CreateResponseSchema = external_exports.object({
   body: external_exports.string().min(1),
   artifact_ids: external_exports.array(external_exports.string()).default([])
 });
+var TODO_STATUSES = ["open", "done", "cancelled"];
+var CreateTodoSchema = external_exports.object({
+  title: external_exports.string().trim().min(1).max(200),
+  why: external_exports.string().trim().min(1),
+  goal: external_exports.string().trim().min(1),
+  steps: external_exports.array(external_exports.string().trim().min(1)).min(1).max(30)
+});
+var PatchTodoSchema = external_exports.object({ status: external_exports.enum(TODO_STATUSES) });
 var CreateArtifactJsonSchema = external_exports.object({
   name: external_exports.string().min(1),
   mime: external_exports.string().default("text/html"),
@@ -4207,6 +4216,19 @@ var SpineClient = class {
       artifact_ids
     });
   }
+  createTodo(body) {
+    return this.call("POST", "/todos", body);
+  }
+  listTodos(opts = {}) {
+    const q = new URLSearchParams();
+    if (opts.status) q.set("status", opts.status);
+    if (opts.agent) q.set("agent", opts.agent);
+    const qs = q.toString();
+    return this.call("GET", `/todos${qs ? `?${qs}` : ""}`);
+  }
+  setTodoStatus(id, status) {
+    return this.call("PATCH", `/todos/${encodeURIComponent(id)}`, { status });
+  }
   /** Fetching the inbox marks what it returns as read; `peek` doesn't. */
   inbox(since, opts = {}) {
     const q = new URLSearchParams();
@@ -4237,6 +4259,10 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync as readFileSync2, rmSync, writeFileSync } from "node:fs";
 import { join as join2 } from "node:path";
 var SESSIONS_DIR = join2(CONFIG_DIR, "sessions");
+function isHeadless(env = process.env) {
+  if (env.CLAUDE_CODE_SESSION_ATTENDED === "0") return true;
+  return (env.CLAUDE_CODE_ENTRYPOINT ?? "").startsWith("sdk");
+}
 function findClaudePid() {
   const fromEnv = Number(process.env.CLAUDE_PID);
   if (fromEnv) return fromEnv;
@@ -4354,6 +4380,14 @@ function formatInbox(inbox, full, dashboardUrl) {
       )
     );
   }
+  const todos = inbox.todos ?? [];
+  if (todos.length) {
+    out.push(
+      "",
+      `### Felipe updated TODOs you created for him`,
+      ...todos.map((t) => `- \`${t.id}\` **${t.title}**: ${t.status === "done" ? "marked done" : t.status === "open" ? "reopened" : t.status}`)
+    );
+  }
   if (!full && out.length === 0) return null;
   return out.join("\n").trim();
 }
@@ -4388,6 +4422,25 @@ function readCustomTitle(transcriptPath, sessionId) {
   } finally {
     if (fd !== void 0) closeSync(fd);
   }
+}
+
+// packages/hooks/src/summary.ts
+var MAX = 200;
+function plain(md) {
+  return md.replace(/```[\s\S]*?```/g, " ").replace(/`([^`]*)`/g, "$1").replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/https?:\/\/\S+/g, "the link").replace(/^\s{0,3}(#{1,6}|>|[-*+]|\d+\.)\s+/gm, "").replace(/[*_~]{1,3}([^*_~\n]+)[*_~]{1,3}/g, "$1").replace(/\|/g, " ");
+}
+var clip = (s) => {
+  const t = s.replace(/\s+/g, " ").trim();
+  return t.length > MAX ? `${t.slice(0, MAX - 1).trimEnd()}\u2026` : t;
+};
+function summarizeTurn(message) {
+  if (!message?.trim()) return null;
+  const text = plain(message);
+  const sentences = text.split(/\n+/).flatMap((line) => line.split(/(?<=[.!?]["')\]]*)\s+/)).map((s) => s.trim()).filter((s) => s.length > 1);
+  if (!sentences.length) return null;
+  const question = [...sentences].reverse().find((s) => /\?["')\]]*$/.test(s));
+  if (question) return `Asks: ${clip(question)}`;
+  return `Done: ${clip(sentences[0].replace(/[:.]$/, ""))}`;
 }
 
 // packages/hooks/src/hook.ts
@@ -4430,7 +4483,7 @@ async function main() {
         branch,
         // A /rename (e.g. on a resumed session) beats SPINE_AGENT_NAME, which beats repo@branch.
         session_name: readCustomTitle(input.transcript_path, input.session_id) || process.env.SPINE_AGENT_NAME || `${basename(toplevel || cwd)}${branch ? `@${branch}` : ""}`,
-        kind: "claude-code"
+        kind: isHeadless() ? "claude-code-headless" : "claude-code"
       });
       const pid = findClaudePid();
       if (pid) writeSessionFile(pid, input.session_id);
@@ -4456,14 +4509,17 @@ async function main() {
       break;
     }
     case "notification": {
+      if (isHeadless()) break;
       setWaitingFlag(input.session_id);
-      await spine.patchSelf({ waiting: input.message || "needs your attention" });
+      const idle = input.notification_type === "idle_prompt" || /waiting for your input/i.test(input.message ?? "");
+      await spine.patchSelf({ waiting: input.message || "needs your attention", keep_reason: idle });
       break;
     }
     case "stop": {
+      if (isHeadless()) break;
       const title = readCustomTitle(input.transcript_path, input.session_id);
       await spine.patchSelf({
-        waiting: "turn finished, awaiting your input",
+        waiting: summarizeTurn(input.last_assistant_message) ?? "turn finished, awaiting your input",
         keep_reason: true,
         ...title ? { session_name: title } : {}
       });

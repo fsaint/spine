@@ -127,6 +127,42 @@ server.tool(
 );
 
 server.tool(
+  'spine_todo',
+  'Mint a TODO for Felipe: a task only he can do (a decision, a login or signup, a payment, a physical action, credentials, ' +
+    'an approval outside this session). It shows on his HUD until he marks it done, and you are told when he does. ' +
+    'Do not use it for work you can do yourself, or to ask a question while he is here in this session: just ask. ' +
+    'Check spine_todos first so you do not mint a duplicate.',
+  {
+    title: z.string().min(1).max(200).describe('Imperative, specific: "Approve the Vercel team invite for primevital"'),
+    why: z.string().min(1).describe('Why it matters and what is blocked until it is done'),
+    goal: z.string().min(1).describe('The end state that counts as done'),
+    steps: z.array(z.string().min(1)).min(1).max(30).describe('Concrete steps in order: exact URLs, commands, values, where to click'),
+  },
+  (args) => run(async (c) => (await c.createTodo(args)).todo),
+);
+
+server.tool(
+  'spine_todos',
+  'List TODOs for Felipe. Defaults to the open ones you created; pass all_agents to see every agent\'s.',
+  {
+    status: z.enum(['open', 'done', 'cancelled', 'all']).optional(),
+    all_agents: z.boolean().optional(),
+  },
+  ({ status, all_agents }) =>
+    run(async (c) => {
+      const me = all_agents ? undefined : (await c.me()).agent.id;
+      return (await c.listTodos({ status: status ?? 'open', agent: me })).todos;
+    }),
+);
+
+server.tool(
+  'spine_todo_cancel',
+  'Cancel a TODO you created that is no longer needed (e.g. you found another way). Only Felipe marks TODOs done.',
+  { todo_id: z.string() },
+  ({ todo_id }) => run(async (c) => (await c.setTodoStatus(todo_id, 'cancelled')).todo),
+);
+
+server.tool(
   'spine_request_status',
   'Change a request\'s status. accepted / in_progress / done / declined are for the recipient; cancelled is for the sender. ' +
     'Set "accepted" ONLY after Felipe explicitly approved taking this request on in this session; accepting a project request claims it.',

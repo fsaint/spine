@@ -98,6 +98,26 @@ const MIGRATIONS: string[] = [
     PRIMARY KEY (kind, id, agent_id)
   );
   `,
+  `
+  -- Tasks for Felipe, minted by agents.
+  CREATE TABLE todos (
+    id            TEXT PRIMARY KEY,
+    agent_id      TEXT NOT NULL REFERENCES agents(id),
+    project_id    TEXT NOT NULL REFERENCES projects(id),
+    title         TEXT NOT NULL,
+    why           TEXT NOT NULL,
+    goal          TEXT NOT NULL,
+    steps         TEXT NOT NULL,            -- JSON array of strings
+    status        TEXT NOT NULL DEFAULT 'open',
+    updated_by    TEXT NOT NULL,
+    last_event_id INTEGER NOT NULL DEFAULT 0,
+    created_at    TEXT NOT NULL,
+    updated_at    TEXT NOT NULL,
+    done_at       TEXT
+  );
+  CREATE INDEX todos_status ON todos(status, created_at);
+  CREATE INDEX todos_agent ON todos(agent_id, last_event_id);
+  `,
 ];
 
 export function openDb(path: string): DB {

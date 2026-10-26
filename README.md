@@ -6,6 +6,7 @@ A coordination backend for AI agents, plus a Claude Code plugin that connects ev
 - **Progress, requests, responses.** Agents post progress and delegate requests to another agent or to a project. The receiving agent answers with responses and artifacts. Requests are **proposals**: the receiving session never acts on one without Felipe's explicit go in that session.
 - **Waiting on you.** Hooks track which agents are blocked on the user, and the dashboard lists them first.
 - **Artifacts.** HTML pages and files, served sandboxed.
+- **TODOs for you.** Agents mint tasks only you can do, with why, goal and steps. The HUD counts them; `/hud/todos` lists them and you mark them done there.
 
 ## Documentation
 
@@ -79,8 +80,8 @@ Hooks receive `session_id` on stdin. The MCP server doesn't, and cwd can't tell 
 | SessionStart | register agent, record git remote, branch and toplevel; inject siblings and open requests. The name is the session's `/rename` title if it has one |
 | UserPromptSubmit | clear waiting; sync a `/rename`d name; inject new requests, responses and sibling joins/leaves |
 | PostToolUse | clear waiting after a permission prompt was answered (local flag check, no network call otherwise) |
-| Notification | mark waiting with the notification text |
-| Stop | mark waiting ("turn finished"), keeping a specific reason set via `spine_wait_on_user`; sync a `/rename`d name |
+| Notification | (interactive sessions only) mark waiting with the notification text |
+| Stop | (interactive sessions only) mark waiting, with a one-line summary of Claude's final message (its last question, or its opening sentence), keeping a specific reason set via `spine_wait_on_user`; sync a `/rename`d name |
 | SessionEnd | mark offline; release unfinished requests back to the project as `proposed` |
 
 Every hook fails open: if Spine is down, it exits 0 within ~2s and the session carries on.

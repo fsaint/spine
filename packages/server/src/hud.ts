@@ -1,17 +1,8 @@
 // Read-only, full-screen HUD for a wall display. Same data as the dashboard
 // (/api/snapshot + /events), no controls. Client JS avoids backslashes and ${}
 // so it can live inside this template literal unescaped.
-export const HUD_HTML = /* html */ `<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="color-scheme" content="dark">
-<title>Spine HUD</title>
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@500;700;900&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
-<style>
+/** Shared by /hud and /hud/todos so both read as one console. */
+export const HUD_CSS = /* css */ `
   :root {
     --bg: #02050b; --panel: rgba(6, 18, 32, 0.72); --line: rgba(0, 240, 255, 0.22); --line-hi: rgba(0, 240, 255, 0.7);
     --cyan: #00f0ff; --mag: #ff2bd6; --amber: #ffb000; --green: #39ff88; --red: #ff3b5c;
@@ -74,6 +65,12 @@ export const HUD_HTML = /* html */ `<!doctype html>
   .top .spacer { flex: 1; }
   .chip { font: 600 10px var(--mono); letter-spacing: 0.14em; padding: 4px 10px; border: 1px solid var(--line); color: var(--dim); white-space: nowrap; }
   .chip b { color: var(--ink); font-weight: 600; }
+  a.chip.nav { color: var(--cyan); border-color: var(--line-hi); text-decoration: none; }
+  a.chip.nav:hover { background: rgba(0, 240, 255, 0.12); }
+  a.kpi { color: inherit; text-decoration: none; cursor: pointer; }
+  a.kpi:hover { border-color: var(--line-hi); }
+  .kpi.alert.mag { animation: alert-mag 1.6s infinite; }
+  @keyframes alert-mag { 50% { border-color: var(--mag); box-shadow: 0 0 22px rgba(255, 43, 214, 0.3) inset; } }
   .link.on { color: var(--green); border-color: rgba(57, 255, 136, 0.5); }
   .link.on::before { content: ''; display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--green);
     box-shadow: 0 0 8px var(--green); margin-right: 7px; animation: blink 1.4s infinite; }
@@ -108,7 +105,7 @@ export const HUD_HTML = /* html */ `<!doctype html>
     margin-bottom: 6px; background: linear-gradient(90deg, rgba(255, 176, 0, 0.10), transparent 70%); }
   .w .n { font-weight: 600; color: #fff; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .w .t { font: 700 15px var(--display); color: var(--amber); text-shadow: 0 0 8px rgba(255, 176, 0, 0.6); font-variant-numeric: tabular-nums; }
-  .w .r { grid-column: 1 / -1; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .w .r { grid-column: 1 / -1; color: var(--dim); overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 
   /* ---------- roster ---------- */
   .roster { grid-area: roster; }
@@ -178,13 +175,27 @@ export const HUD_HTML = /* html */ `<!doctype html>
   @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after { animation: none !important; transition: none !important; }
   }
-</style>
+`;
+
+export const HUD_HTML = /* html */ `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>Spine HUD</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@500;700;900&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<style>
+${HUD_CSS}</style>
 </head>
 <body>
 <div class="hud">
   <header class="top">
     <div><div class="brand" id="brand">SPINE</div><div class="sub">AGENT COORDINATION GRID</div></div>
     <div class="spacer"></div>
+    <a class="chip nav" href="/hud/todos">TODOS ▸</a>
     <span class="chip ro">READ&#8209;ONLY</span>
     <span class="chip">HOST <b id="host"></b></span>
     <span class="chip">EVT <b id="evt">0</b></span>
@@ -196,7 +207,7 @@ export const HUD_HTML = /* html */ `<!doctype html>
     <div class="panel kpi green" id="k-live"><div class="label">AGENTS LIVE</div><div class="val">0</div><div class="bar"><i></i></div></div>
     <div class="panel kpi amber" id="k-wait"><div class="label">WAITING ON YOU</div><div class="val">0</div><div class="bar"><i></i></div></div>
     <div class="panel kpi mag" id="k-req"><div class="label">OPEN REQUESTS</div><div class="val">0</div><div class="bar"><i></i></div></div>
-    <div class="panel kpi" id="k-proj"><div class="label">ACTIVE PROJECTS</div><div class="val">0</div><div class="bar"><i></i></div></div>
+    <a class="panel kpi mag" id="k-todo" href="/hud/todos" title="Open your TODOs"><div class="label">TODOS FOR YOU ▸</div><div class="val">0</div><div class="bar"><i></i></div></a>
     <div class="panel kpi amber" id="k-unread"><div class="label">UNREAD MESSAGES</div><div class="val">0</div><div class="bar"><i></i></div></div>
     <div class="panel kpi green" id="k-done"><div class="label">DONE · 24H</div><div class="val">0</div><div class="bar"><i></i></div></div>
   </section>
@@ -402,12 +413,13 @@ function render() {
   const open = state.requests.filter((r) => OPEN.includes(r.status));
   const dayAgo = Date.now() - 86400000;
   const done24 = state.requests.filter((r) => r.status === 'done' && new Date(r.updated_at).getTime() > dayAgo);
-  const activeProjects = state.projects.filter((p) => p.live_agents > 0);
 
   kpi('k-live', live.length, Math.max(8, live.length));
   kpi('k-wait', waiting.length, Math.max(1, live.length));
   kpi('k-req', open.length, Math.max(10, open.length));
-  kpi('k-proj', activeProjects.length, Math.max(1, state.projects.length));
+  const todos = state.todos || [];
+  kpi('k-todo', todos.length, Math.max(1, todos.length + (state.todos_done_24h || 0)));
+  $('k-todo').classList.toggle('alert', todos.length > 0);
   const msgs = messages();
   const unread = msgs.filter((m) => !m.reads.length);
   kpi('k-unread', unread.length, Math.max(1, msgs.length));
@@ -431,7 +443,7 @@ function render() {
 
   const order = { waiting: 0, online: 1, idle: 2, offline: 3 };
   const roster = live.slice().sort((a, b) => (order[a.status] - order[b.status]) || a.project_name.localeCompare(b.project_name));
-  $('roster-tag').textContent = roster.length + ' SESSIONS';
+  $('roster-tag').textContent = roster.length + ' SESSIONS' + (state.hidden ? ' · ' + state.hidden + ' HEADLESS HIDDEN' : '');
   $('roster-list').innerHTML = roster.length ? roster.map((a) =>
     '<div class="a"><span class="dot ' + a.status + '"></span><span class="n">' + esc(a.session_name || a.id.slice(0, 8)) + '<small>' + esc(a.host) + '</small></span><span class="s">' + ago(a.last_seen) + '</span>' +
     '<span class="task">' + esc(a.current_task || a.last_progress || a.project_key) + '</span></div>').join('')
@@ -446,7 +458,8 @@ function render() {
         : '<div class="empty">EMPTY</div>') + '</div>';
   }).join('');
 
-  $('prog-list').innerHTML = state.progress.length ? state.progress.map((p) =>
+  const prog = state.progress.filter((p) => !headlessIds.has(p.agent_id));
+  $('prog-list').innerHTML = prog.length ? prog.map((p) =>
     '<div class="p"><div class="h"><b>' + esc(projectName(p.project_id)) + '</b> · ' + esc(p.session_name || '') + ' · ' + ago(p.created_at) + '</div><div class="m">' + esc(p.message) + '</div></div>').join('')
     : '<div class="empty">NO PROGRESS REPORTED</div>';
 
@@ -459,6 +472,7 @@ const TYPES = {
   'progress': ['PROGRESS', 'c', '#00f0ff'], 'request.created': ['REQUEST', 'a', '#ffb000'], 'request.updated': ['STATUS', 'm', '#ff2bd6'],
   'request.released': ['RELEASED', 'r', '#ff3b5c'], 'response.created': ['RESPONSE', 'm', '#ff2bd6'], 'artifact.created': ['ARTIFACT', 'g', '#39ff88'],
   'project.created': ['PROJECT', 'c', '#00f0ff'], 'message.read': ['READ', 'g', '#39ff88'], 'agent.renamed': ['RENAME', 'c', '#00f0ff'],
+  'todo.created': ['TODO', 'm', '#ff2bd6'], 'todo.updated': ['TODO', 'g', '#39ff88'],
 };
 function describe(ev) {
   const p = ev.payload || {}, who = ev.agent_id ? agentName(ev.agent_id) : '';
@@ -476,6 +490,8 @@ function describe(ev) {
     case 'response.created': return who + ' replied';
     case 'artifact.created': return who + ' stored ' + (p.name || '');
     case 'project.created': return p.key || '';
+    case 'todo.created': return who + ' asks you: ' + (p.title || '');
+    case 'todo.updated': return (p.by === 'human' ? 'you' : who) + ' ' + (p.status === 'done' ? 'completed' : p.status === 'open' ? 'reopened' : p.status) + ' a TODO';
     case 'agent.renamed': return (p.from || '?') + ' is now ' + (p.to || '');
     case 'message.read': return who + ' read ' + ((p.ids || []).length) + ' ' + (p.kind || 'message') + ((p.ids || []).length === 1 ? '' : 's') + ' via ' + (p.via || '');
     default: return who;
@@ -492,6 +508,8 @@ function log(type, cls, text, when, fresh) {
 function onEvent(e) {
   let ev;
   try { ev = JSON.parse(e.data); } catch (_) { return; }
+  if (ev.type === 'agent.registered' && headlessKind(ev.payload && ev.payload.kind)) headlessIds.add(ev.agent_id);
+  if (ev.agent_id && headlessIds.has(ev.agent_id)) { scheduleRefresh(); return; }
   const t = TYPES[ev.type] || [ev.type.toUpperCase(), 'c', '#00f0ff'];
   // waiting is the one update worth shouting about
   const hot = ev.type === 'agent.updated' && ev.payload && ev.payload.waiting;
@@ -503,13 +521,22 @@ function onEvent(e) {
 }
 
 // ---------- data ----------
+const headlessIds = new Set();
+const headlessKind = (k) => /-headless$/.test(k || '');
+
 let pending = null;
 async function refresh() {
   try {
     const res = await fetch('/api/snapshot', { credentials: 'same-origin' });
     if (res.status === 401) { location.href = '/hud'; return; }
     if (!res.ok) throw new Error(String(res.status));
-    state = await res.json();
+    const snap = await res.json();
+    // Unattended runs (claude -p, scheduled jobs) are hidden; their names stay in directory for messages.
+    for (const d of snap.directory || []) if (headlessKind(d.kind)) headlessIds.add(d.id);
+    snap.hidden = snap.agents.filter((a) => headlessKind(a.kind)).length;
+    snap.agents = snap.agents.filter((a) => !headlessKind(a.kind));
+    snap.projects = snap.projects.map((p) => Object.assign({}, p, { live_agents: snap.agents.filter((a) => a.project_id === p.id).length }));
+    state = snap;
     render();
   } catch (err) {
     setLink(false, 'SNAPSHOT ERR');
@@ -538,7 +565,7 @@ async function boot() {
   lines.forEach((l, i) => log('SYS', 'd', l, new Date(), false));
   await refresh();
   if (state) {
-    for (const p of state.progress.slice(0, 12).reverse()) log('PROGRESS', 'c', (p.session_name || projectName(p.project_id)) + ': ' + p.message, new Date(p.created_at), false);
+    for (const p of state.progress.filter((p) => !headlessIds.has(p.agent_id)).slice(0, 12).reverse()) log('PROGRESS', 'c', (p.session_name || projectName(p.project_id)) + ': ' + p.message, new Date(p.created_at), false);
     log('SYS', 'd', 'SNAPSHOT @ EVT ' + state.cursor + ' · ' + state.agents.length + ' AGENTS', new Date(), true);
   }
   connect();

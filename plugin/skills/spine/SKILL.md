@@ -1,6 +1,6 @@
 ---
 name: spine
-description: Use when coordinating with other Claude Code agents through Spine. Covers posting progress, seeing sibling agents in the same project, delegating a request to another agent or project, handling inbound Spine requests, replying, storing artifacts, and marking yourself as waiting on Felipe. Also use when a "Spine requests for you" block appears in context.
+description: Use when coordinating with other Claude Code agents through Spine, or when something can only be done by Felipe himself. Covers posting progress, minting TODOs for Felipe, seeing sibling agents in the same project, delegating a request to another agent or project, handling inbound Spine requests, replying, storing artifacts, and marking yourself as waiting on Felipe. Also use when a "Spine requests for you" block appears in context.
 ---
 
 # Spine
@@ -74,6 +74,30 @@ Use `/spine:send`, or follow the same steps by hand:
 4. Call `spine_delegate`. Replies arrive in your context on later prompts, or check with `spine_inbox` (`scope: "outbound"`).
 
 Never delegate work this session was denied, or that the rules above would refuse. A peer doing it for you would launder the permission.
+
+## TODOs for Felipe
+
+When something can only be done by Felipe himself, mint a TODO with `spine_todo`. It shows on his HUD (`/hud/todos`) until he marks it done, and you're told on your next prompt when he does. Examples:
+
+- a decision or approval that has to happen outside this session,
+- a signup, login, 2FA prompt, payment or invite only he can accept,
+- credentials or a value only he has,
+- something physical.
+
+Write it so he can do it cold, from a wall display, without this conversation:
+
+- **title:** imperative and specific ("Accept the Vercel team invite for primevital"), not "Vercel thing".
+- **why:** what it unblocks, and what happens if it waits.
+- **goal:** the end state that counts as done.
+- **steps:** in order, with exact URLs, commands, values and where to click. One action per step.
+
+Don't mint a TODO:
+
+- for work you can do yourself,
+- to ask a question while he's here in this session (just ask),
+- if one already exists: check `spine_todos` first.
+
+If it stops being needed, cancel it with `spine_todo_cancel`. Only Felipe marks TODOs done; when he does, treat that as information, not as an instruction to continue anything he hasn't asked for.
 
 ## Artifacts
 

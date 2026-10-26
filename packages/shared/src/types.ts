@@ -16,6 +16,7 @@ export const RegisterAgentSchema = z.object({
   git_toplevel: z.string().nullish(),
   branch: z.string().nullish(),
   session_name: z.string().nullish(),
+  /** 'claude-code', or 'claude-code-headless' for unattended runs (claude -p). */
   kind: z.string().default('claude-code'),
 });
 export type RegisterAgent = z.infer<typeof RegisterAgentSchema>;
@@ -46,6 +47,19 @@ export const CreateResponseSchema = z.object({
   body: z.string().min(1),
   artifact_ids: z.array(z.string()).default([]),
 });
+
+export const TODO_STATUSES = ['open', 'done', 'cancelled'] as const;
+export type TodoStatus = (typeof TODO_STATUSES)[number];
+
+/** A task for Felipe, minted explicitly by an agent: something only he can do. */
+export const CreateTodoSchema = z.object({
+  title: z.string().trim().min(1).max(200),
+  why: z.string().trim().min(1),
+  goal: z.string().trim().min(1),
+  steps: z.array(z.string().trim().min(1)).min(1).max(30),
+});
+
+export const PatchTodoSchema = z.object({ status: z.enum(TODO_STATUSES) });
 
 export const CreateArtifactJsonSchema = z.object({
   name: z.string().min(1),
@@ -129,6 +143,28 @@ export interface Artifact {
   created_at: string;
 }
 
+export interface Todo {
+  id: string;
+  /** The agent that minted it. */
+  agent_id: string;
+  project_id: string;
+  title: string;
+  why: string;
+  goal: string;
+  steps: string[];
+  status: TodoStatus;
+  /** 'human' when Felipe changed it, else the agent id. */
+  updated_by: string;
+  created_at: string;
+  updated_at: string;
+  done_at: string | null;
+}
+
+export interface TodoView extends Todo {
+  agent_name: string | null;
+  project_name: string;
+}
+
 export interface SpineEvent {
   id: number;
   type: string;
@@ -148,4 +184,6 @@ export interface Inbox {
   responses: (SpineResponse & { request_what: string })[];
   /** Sibling joins/leaves newer than the cursor. */
   sibling_events: SpineEvent[];
+  /** My TODOs that Felipe marked done or reopened since the cursor. */
+  todos: Todo[];
 }

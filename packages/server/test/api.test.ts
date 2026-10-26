@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { SpineClient, SpineError, normalizeRemote } from '@spine/shared';
+import { SpineClient, SpineError, isHeadless, normalizeRemote } from '@spine/shared';
 import { openDb } from '../src/db.js';
 import { Store } from '../src/store.js';
 import { createApp } from '../src/app.js';
@@ -180,6 +180,70 @@ describe('registration and projects', () => {
     const delta = await a.inbox(cursor);
     expect(delta.sibling_events.map((e) => e.type)).toEqual(['agent.registered', 'agent.ended']);
     expect(delta.siblings).toEqual([]);
+  });
+});
+
+describe('headless', () => {
+  it('detects unattended runs from the Claude Code environment', () => {
+    expect(isHeadless({ CLAUDE_CODE_SESSION_ATTENDED: '0', CLAUDE_CODE_ENTRYPOINT: 'sdk-cli' })).toBe(true);
+    expect(isHeadless({ CLAUDE_CODE_ENTRYPOINT: 'sdk-ts' })).toBe(true);
+    expect(isHeadless({ CLAUDE_CODE_SESSION_ATTENDED: '1', CLAUDE_CODE_ENTRYPOINT: 'cli' })).toBe(false);
+    expect(isHeadless({})).toBe(false);
+  });
+  it('records the kind and exposes it to the HUD', async () => {
+    await client('h1').register({ session_id: 'h1', host: 'mac', cwd: '/x/health', kind: 'claude-code-headless' });
+    expect(store.snapshot().directory).toMatchObject([{ id: 'h1', kind: 'claude-code-headless' }]);
+    const ev = store.db.prepare(`SELECT payload FROM events WHERE type = 'agent.registered'`).get() as { payload: string };
+    expect(JSON.parse(ev.payload).kind).toBe('claude-code-headless');
+  });
+});
+
+describe('todos', () => {
+  const todo = { title: 'Approve the Vercel invite', why: 'Deploys are blocked', goal: 'Agent can deploy', steps: ['Open https://vercel.com/teams', 'Click Accept'] };
+
+  it('agents mint TODOs; only Felipe marks them done, and the creator hears about it', async () => {
+    const a = await agent('a1');
+    const b = await agent('b1');
+    const { todo: t } = await a.createTodo(todo);
+    expect(t).toMatchObject({ status: 'open', agent_id: 'a1', project_name: 'spine', agent_name: 'a1', steps: todo.steps });
+    expect(store.snapshot().todos).toHaveLength(1);
+
+    const cursor = (await a.inbox()).cursor;
+    await expect(a.setTodoStatus(t.id, 'done')).rejects.toMatchObject({ status: 403 });
+    await expect(b.setTodoStatus(t.id, 'cancelled')).rejects.toMatchObject({ status: 403 });
+
+    // Felipe, from /hud/todos: no session header
+    const res = await app.request(`/todos/${t.id}`, {
+      method: 'PATCH', headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' }, body: '{"status":"done"}',
+    });
+    expect(res.status).toBe(200);
+    expect((await res.json()).todo).toMatchObject({ status: 'done', updated_by: 'human' });
+    expect(store.snapshot().todos_done_24h).toBe(1);
+
+    const inbox = await a.inbox(cursor);
+    expect(inbox.todos).toMatchObject([{ id: t.id, status: 'done' }]);
+    expect((await b.inbox(cursor)).todos).toEqual([]);
+    expect((await a.listTodos({ status: 'all' })).todos).toHaveLength(1);
+  });
+
+  it('lets the creator cancel, and the view token tick but nothing else', async () => {
+    const a = await agent('a1');
+    const { todo: t } = await a.createTodo(todo);
+    const view = (method: string, path: string, body?: string) =>
+      app.request(path, { method, headers: { authorization: `Bearer ${VIEW}`, 'content-type': 'application/json' }, body });
+    expect((await view('PATCH', `/todos/${t.id}`, '{"status":"done"}')).status).toBe(200);
+    expect((await view('PATCH', `/todos/${t.id}`, '{"status":"open"}')).status).toBe(200);
+    expect((await view('POST', '/todos', JSON.stringify(todo))).status).toBe(403);
+    expect((await view('PATCH', `/todos/${t.id}`, '{"status":"cancelled"}')).status).toBe(400);
+    expect((await a.setTodoStatus(t.id, 'cancelled')).todo.status).toBe('cancelled');
+    await expect(client(null).createTodo(todo)).rejects.toMatchObject({ status: 401 });
+    await expect(a.createTodo({ ...todo, steps: [] })).rejects.toMatchObject({ status: 400 });
+  });
+
+  it('serves the TODO page', async () => {
+    const page = await app.request('/hud/todos', { headers: { authorization: `Bearer ${VIEW}` } });
+    expect(page.status).toBe(200);
+    expect(await page.text()).toContain('OPERATOR TASK QUEUE');
   });
 });
 

@@ -21572,6 +21572,7 @@ var RegisterAgentSchema = external_exports.object({
   git_toplevel: external_exports.string().nullish(),
   branch: external_exports.string().nullish(),
   session_name: external_exports.string().nullish(),
+  /** 'claude-code', or 'claude-code-headless' for unattended runs (claude -p). */
   kind: external_exports.string().default("claude-code")
 });
 var PatchSelfSchema = external_exports.object({
@@ -21596,6 +21597,14 @@ var CreateResponseSchema = external_exports.object({
   body: external_exports.string().min(1),
   artifact_ids: external_exports.array(external_exports.string()).default([])
 });
+var TODO_STATUSES = ["open", "done", "cancelled"];
+var CreateTodoSchema = external_exports.object({
+  title: external_exports.string().trim().min(1).max(200),
+  why: external_exports.string().trim().min(1),
+  goal: external_exports.string().trim().min(1),
+  steps: external_exports.array(external_exports.string().trim().min(1)).min(1).max(30)
+});
+var PatchTodoSchema = external_exports.object({ status: external_exports.enum(TODO_STATUSES) });
 var CreateArtifactJsonSchema = external_exports.object({
   name: external_exports.string().min(1),
   mime: external_exports.string().default("text/html"),
@@ -21717,6 +21726,19 @@ var SpineClient = class {
       body,
       artifact_ids
     });
+  }
+  createTodo(body) {
+    return this.call("POST", "/todos", body);
+  }
+  listTodos(opts = {}) {
+    const q = new URLSearchParams();
+    if (opts.status) q.set("status", opts.status);
+    if (opts.agent) q.set("agent", opts.agent);
+    const qs = q.toString();
+    return this.call("GET", `/todos${qs ? `?${qs}` : ""}`);
+  }
+  setTodoStatus(id, status) {
+    return this.call("PATCH", `/todos/${encodeURIComponent(id)}`, { status });
   }
   /** Fetching the inbox marks what it returns as read; `peek` doesn't. */
   inbox(since, opts = {}) {
@@ -21894,6 +21916,35 @@ server.tool(
     const inbox = await c.inbox();
     return { requests: inbox.requests, responses: inbox.responses, siblings: inbox.siblings.map((s) => ({ id: s.id, name: s.session_name, branch: s.branch, status: s.status, current_task: s.current_task })) };
   })
+);
+server.tool(
+  "spine_todo",
+  "Mint a TODO for Felipe: a task only he can do (a decision, a login or signup, a payment, a physical action, credentials, an approval outside this session). It shows on his HUD until he marks it done, and you are told when he does. Do not use it for work you can do yourself, or to ask a question while he is here in this session: just ask. Check spine_todos first so you do not mint a duplicate.",
+  {
+    title: external_exports.string().min(1).max(200).describe('Imperative, specific: "Approve the Vercel team invite for primevital"'),
+    why: external_exports.string().min(1).describe("Why it matters and what is blocked until it is done"),
+    goal: external_exports.string().min(1).describe("The end state that counts as done"),
+    steps: external_exports.array(external_exports.string().min(1)).min(1).max(30).describe("Concrete steps in order: exact URLs, commands, values, where to click")
+  },
+  (args) => run(async (c) => (await c.createTodo(args)).todo)
+);
+server.tool(
+  "spine_todos",
+  "List TODOs for Felipe. Defaults to the open ones you created; pass all_agents to see every agent's.",
+  {
+    status: external_exports.enum(["open", "done", "cancelled", "all"]).optional(),
+    all_agents: external_exports.boolean().optional()
+  },
+  ({ status, all_agents }) => run(async (c) => {
+    const me = all_agents ? void 0 : (await c.me()).agent.id;
+    return (await c.listTodos({ status: status ?? "open", agent: me })).todos;
+  })
+);
+server.tool(
+  "spine_todo_cancel",
+  "Cancel a TODO you created that is no longer needed (e.g. you found another way). Only Felipe marks TODOs done.",
+  { todo_id: external_exports.string() },
+  ({ todo_id }) => run(async (c) => (await c.setTodoStatus(todo_id, "cancelled")).todo)
 );
 server.tool(
   "spine_request_status",

@@ -2,7 +2,7 @@
 
 Base URL: `https://spine.btv.pw`. Unless marked public, every route requires `Authorization: Bearer <token>`; the dashboard uses a `spine_token` cookie instead.
 
-The read-only view token (`SPINE_VIEW_TOKEN`) is accepted on GET and HEAD only; anything else with it returns `403 {"error": "read-only token"}`.
+The read-only view token (`SPINE_VIEW_TOKEN`) is accepted on GET and HEAD, plus `PATCH /todos/:id` without a session (ticking a TODO off). Anything else with it returns `403 {"error": "read-only token"}`.
 
 **Self routes** act as the calling agent, which is identified by the `X-Spine-Session: <claude session id>` header. The agent must have registered first with `POST /agents`.
 
@@ -24,7 +24,7 @@ Errors are JSON, `{"error": "...", ...extra}`, with a 4xx/5xx status. A `409` on
 
 | Method | Path | Body / query | Notes |
 |---|---|---|---|
-| POST | `/agents` | `{session_id, host, cwd, git_remote?, git_toplevel?, branch?, session_name?, kind?}` | Registers or re-registers a session, and upserts the project from the git remote |
+| POST | `/agents` | `{session_id, host, cwd, git_remote?, git_toplevel?, branch?, session_name?, kind?}` (`kind`: `claude-code`, or `claude-code-headless` for unattended runs) | Registers or re-registers a session, and upserts the project from the git remote |
 | GET | `/agents/self` | | The calling agent and its project |
 | PATCH | `/agents/self` | `{current_task?, waiting?, keep_reason?, session_name?}` | A `waiting` string marks the agent waiting; `null` clears it. `keep_reason` keeps an existing reason. A changed `session_name` emits `agent.renamed` |
 | POST | `/agents/self/heartbeat` | | Updates `last_seen` |
@@ -71,6 +71,19 @@ A request or response counts as **read** once it has been delivered to an agent 
 
 Receipts are idempotent: the first delivery to each agent is the one recorded. Each batch of new receipts emits a `message.read` event, `{kind, ids, via}`.
 
+## TODOs
+
+Tasks for Felipe, minted by agents.
+
+| Method | Path | Body / query | Notes |
+|---|---|---|---|
+| POST | `/todos` | `{title, why, goal, steps: string[]}` | Self route: the calling agent is the creator. 1 to 30 steps |
+| GET | `/todos` | `?status=open\|done\|cancelled\|all&agent=` | Defaults to `open`. Each has `agent_name` and `project_name` |
+| GET | `/todos/:id` | | One TODO |
+| PATCH | `/todos/:id` | `{status}` | Without `X-Spine-Session`: Felipe, `done` or `open`. Allowed with the view token. With a session: the creator, `cancelled` only |
+
+When Felipe changes a TODO, the creator's next `/inbox` delta includes it under `todos`. Events: `todo.created`, `todo.updated`.
+
 ## Artifacts
 
 | Method | Path | Body / query | Notes |
@@ -88,6 +101,7 @@ Receipts are idempotent: the first delivery to each agent is the one recorded. E
 | GET | `/api/snapshot` | Everything the dashboard renders, including `directory`: every agent ever seen, so messages from ended sessions keep a name |
 | GET | `/` | The dashboard |
 | GET | `/hud` | Full-screen read-only HUD for wall displays |
+| GET | `/hud/todos` | TODOs for Felipe, in the HUD's style, with mark done / reopen |
 
 ## See also
 

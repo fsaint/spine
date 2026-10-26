@@ -7,6 +7,8 @@ import type {
   RequestStatus,
   SpineRequest,
   SpineResponse,
+  TodoStatus,
+  TodoView,
 } from './types.js';
 import { loadConfig, type SpineConfig } from './config.js';
 
@@ -119,6 +121,19 @@ export class SpineClient {
       body,
       artifact_ids,
     });
+  }
+  createTodo(body: { title: string; why: string; goal: string; steps: string[] }) {
+    return this.call<{ todo: TodoView }>('POST', '/todos', body);
+  }
+  listTodos(opts: { status?: TodoStatus | 'all'; agent?: string } = {}) {
+    const q = new URLSearchParams();
+    if (opts.status) q.set('status', opts.status);
+    if (opts.agent) q.set('agent', opts.agent);
+    const qs = q.toString();
+    return this.call<{ todos: TodoView[] }>('GET', `/todos${qs ? `?${qs}` : ''}`);
+  }
+  setTodoStatus(id: string, status: TodoStatus) {
+    return this.call<{ todo: TodoView }>('PATCH', `/todos/${encodeURIComponent(id)}`, { status });
   }
   /** Fetching the inbox marks what it returns as read; `peek` doesn't. */
   inbox(since?: number, opts: { peek?: boolean } = {}) {

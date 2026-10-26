@@ -65,7 +65,7 @@ export const DASHBOARD_HTML = /* html */ `<!doctype html>
 </style>
 </head>
 <body>
-<header><h1>Spine</h1><span id="live" class="live">connecting…</span><a href="/hud" style="margin-left:auto;font-size:12px">HUD</a></header>
+<header><h1>Spine</h1><span id="live" class="live">connecting…</span><a href="/hud/todos" style="margin-left:auto;font-size:12px">TODOs</a> <a href="/hud" style="font-size:12px">HUD</a></header>
 <main>
   <section id="waiting" class="waiting"><h2>Waiting on you</h2><div id="waiting-list"></div></section>
   <section><h2>Messages <span id="msg-count" class="muted" style="text-transform:none;letter-spacing:0"></span></h2>
@@ -154,6 +154,7 @@ function render() {
     return '<div class="project"><h3>' + esc(p.display_name) + ' <span class="mono muted">' + esc(p.key) + '</span></h3>' +
       agents.map((a) => '<div class="row"><span class="pill s-' + a.status + '">' + a.status + '</span>' +
         '<span class="name">' + esc(a.session_name || a.id.slice(0, 8)) + '</span>' +
+        (/-headless$/.test(a.kind) ? '<span class="pill" style="color:var(--idle)">headless</span>' : '') +
         (a.branch ? '<span class="mono muted">' + esc(a.branch) + '</span>' : '') +
         '<span class="muted">' + esc(a.current_task || a.last_progress || '') + '</span>' +
         '<span class="muted">' + ago(a.last_seen) + '</span></div>').join('') + '</div>';

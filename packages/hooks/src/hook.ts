@@ -13,6 +13,7 @@ import {
   clearWaitingFlag,
   findClaudePid,
   hasWaitingFlag,
+  isHeadless,
   readCursor,
   removeCursor,
   removeSessionFile,
@@ -22,6 +23,7 @@ import {
 } from '@spine/shared';
 import { formatInbox } from './format.js';
 import { readCustomTitle } from './title.js';
+import { summarizeTurn } from './summary.js';
 
 interface HookInput {
   session_id: string;
@@ -30,7 +32,11 @@ interface HookInput {
   source?: string;
   reason?: string;
   message?: string;
+  /** Notification: e.g. permission_prompt, idle_prompt. */
+  notification_type?: string;
   transcript_path?: string;
+  /** Stop: Claude's final message of the turn. */
+  last_assistant_message?: string;
 }
 
 const TIMEOUT_MS = Number(process.env.SPINE_HOOK_TIMEOUT_MS || 2000);
@@ -82,7 +88,7 @@ async function main() {
           readCustomTitle(input.transcript_path, input.session_id) ||
           process.env.SPINE_AGENT_NAME ||
           `${basename(toplevel || cwd)}${branch ? `@${branch}` : ''}`,
-        kind: 'claude-code',
+        kind: isHeadless() ? 'claude-code-headless' : 'claude-code',
       });
       const pid = findClaudePid();
       if (pid) writeSessionFile(pid, input.session_id);
@@ -113,16 +119,21 @@ async function main() {
     }
 
     case 'notification': {
+      if (isHeadless()) break; // nobody to wait on
       setWaitingFlag(input.session_id);
-      await spine.patchSelf({ waiting: input.message || 'needs your attention' });
+      // The idle reminder ("Claude is waiting for your input") says less than the Stop hook's
+      // summary of the turn, so keep that. A permission prompt replaces it: it's what blocks now.
+      const idle = input.notification_type === 'idle_prompt' || /waiting for your input/i.test(input.message ?? '');
+      await spine.patchSelf({ waiting: input.message || 'needs your attention', keep_reason: idle });
       break;
     }
 
     case 'stop': {
+      if (isHeadless()) break; // an unattended run never waits on Felipe
       // keep_reason: a specific reason from spine_wait_on_user beats the generic one.
       const title = readCustomTitle(input.transcript_path, input.session_id);
       await spine.patchSelf({
-        waiting: 'turn finished, awaiting your input',
+        waiting: summarizeTurn(input.last_assistant_message) ?? 'turn finished, awaiting your input',
         keep_reason: true,
         ...(title ? { session_name: title } : {}),
       });

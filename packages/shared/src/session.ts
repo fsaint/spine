@@ -15,6 +15,15 @@ import { CONFIG_DIR } from './config.js';
  */
 const SESSIONS_DIR = join(CONFIG_DIR, 'sessions');
 
+/**
+ * True for unattended runs (`claude -p`, the SDK, scheduled jobs). Claude Code
+ * sets CLAUDE_CODE_SESSION_ATTENDED=0 and an sdk-* entrypoint for those.
+ */
+export function isHeadless(env: NodeJS.ProcessEnv = process.env): boolean {
+  if (env.CLAUDE_CODE_SESSION_ATTENDED === '0') return true;
+  return (env.CLAUDE_CODE_ENTRYPOINT ?? '').startsWith('sdk');
+}
+
 export function findClaudePid(): number | null {
   const fromEnv = Number(process.env.CLAUDE_PID);
   if (fromEnv) return fromEnv;

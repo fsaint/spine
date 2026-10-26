@@ -71,6 +71,16 @@ export function formatInbox(inbox: Inbox, full: boolean, dashboardUrl: string): 
     );
   }
 
+  // Older servers don't send todos.
+  const todos = inbox.todos ?? [];
+  if (todos.length) {
+    out.push(
+      '',
+      `### Felipe updated TODOs you created for him`,
+      ...todos.map((t) => `- \`${t.id}\` **${t.title}**: ${t.status === 'done' ? 'marked done' : t.status === 'open' ? 'reopened' : t.status}`),
+    );
+  }
+
   if (!full && out.length === 0) return null;
   return out.join('\n').trim();
 }

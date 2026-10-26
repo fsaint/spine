@@ -18,6 +18,9 @@ import {
   type SpineEvent,
   type SpineRequest,
   type SpineResponse,
+  type Todo,
+  type TodoStatus,
+  type TodoView,
 } from '@spine/shared';
 import type { DB } from './db.js';
 
@@ -35,12 +38,21 @@ const now = () => new Date().toISOString();
 const shortId = (prefix: string) => `${prefix}_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
 const TERMINAL_SQL = TERMINAL_REQUEST_STATUSES.map((s) => `'${s}'`).join(',');
 
+const TODO_VIEW_SQL = `
+  SELECT t.*, a.session_name AS agent_name, p.display_name AS project_name
+  FROM todos t JOIN agents a ON a.id = t.agent_id JOIN projects p ON p.id = t.project_id`;
 const AGENT_VIEW_SQL = `
   SELECT a.*, p.key AS project_key, p.display_name AS project_name,
     (SELECT message FROM progress WHERE agent_id = a.id ORDER BY created_at DESC, rowid DESC LIMIT 1) AS last_progress
   FROM agents a JOIN projects p ON p.id = a.project_id`;
 
 type RequestRow = SpineRequest & { last_event_id: number };
+type TodoRow = Omit<Todo, 'steps'> & { steps: string; last_event_id: number };
+
+function parseTodo(r: TodoRow & { agent_name?: string | null; project_name?: string }) {
+  const { last_event_id: _, ...rest } = r;
+  return { ...rest, steps: JSON.parse(r.steps) as string[] };
+}
 type ResponseRow = Omit<SpineResponse, 'artifact_ids'> & { artifact_ids: string; event_id: number };
 
 export class Store {
@@ -119,6 +131,7 @@ export class Store {
         cwd: input.cwd,
         branch: input.branch ?? null,
         host: input.host,
+        kind: input.kind,
       });
       return { agent: this.agentView(input.session_id)!, project };
     })();
@@ -548,11 +561,81 @@ export class Store {
           ).map((e) => ({ ...e, payload: JSON.parse(e.payload) }))
         : [];
 
+    // Felipe finishing or reopening a TODO this agent minted. Only deltas: the full view has none.
+    const todos =
+      since !== undefined
+        ? (
+            this.db
+              .prepare(`SELECT * FROM todos WHERE agent_id = ? AND updated_by = 'human' AND last_event_id > ? ORDER BY last_event_id`)
+              .all(agentId, since) as TodoRow[]
+          ).map(parseTodo)
+        : [];
+
     if (!opts.peek) {
       this.markRead(agentId, 'request', requests.map((r) => r.id), 'inbox');
       this.markRead(agentId, 'response', responses.map((r) => r.id), 'inbox');
     }
-    return { cursor, me, siblings, requests, responses, sibling_events };
+    return { cursor, me, siblings, requests, responses, sibling_events, todos };
+  }
+
+  // ---------- todos ----------
+
+  createTodo(agentId: string, body: { title: string; why: string; goal: string; steps: string[] }): Todo {
+    const me = this.requireAgent(agentId);
+    return this.db.transaction(() => {
+      const id = shortId('todo');
+      const t = now();
+      const ev = this.emit('todo.created', me.project_id, agentId, { todo_id: id, title: body.title });
+      this.db
+        .prepare(
+          `INSERT INTO todos (id, agent_id, project_id, title, why, goal, steps, status, updated_by, last_event_id, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?)`,
+        )
+        .run(id, agentId, me.project_id, body.title, body.why, body.goal, JSON.stringify(body.steps), agentId, ev, t, t);
+      return this.getTodo(id);
+    })();
+  }
+
+  getTodo(id: string): TodoView {
+    const r = this.db.prepare(`${TODO_VIEW_SQL} WHERE t.id = ?`).get(id) as (TodoRow & TodoView) | undefined;
+    if (!r) throw new HttpError(404, `no todo ${id}`);
+    return parseTodo(r) as TodoView;
+  }
+
+  listTodos(opts: { status?: string; agent?: string } = {}): TodoView[] {
+    const where: string[] = [];
+    const args: unknown[] = [];
+    if (opts.status && opts.status !== 'all') (where.push('t.status = ?'), args.push(opts.status));
+    if (opts.agent) (where.push('t.agent_id = ?'), args.push(opts.agent));
+    return (
+      this.db
+        .prepare(`${TODO_VIEW_SQL} ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY t.created_at DESC LIMIT 500`)
+        .all(...args) as (TodoRow & TodoView)[]
+    ).map((r) => parseTodo(r) as TodoView);
+  }
+
+  /**
+   * Felipe (no session) marks a TODO done or reopens it. The agent that minted
+   * it can only cancel it, e.g. when it stopped being needed.
+   */
+  setTodoStatus(agentId: string | null, id: string, status: TodoStatus): TodoView {
+    const todo = this.getTodo(id);
+    if (agentId) {
+      this.requireAgent(agentId);
+      if (todo.agent_id !== agentId) throw new HttpError(403, 'only the agent that created this TODO can change it');
+      if (status !== 'cancelled') throw new HttpError(403, 'only Felipe marks TODOs done; an agent can only cancel its own');
+    } else if (status === 'cancelled') {
+      throw new HttpError(400, 'mark it done instead; cancelling is for the agent that created it');
+    }
+    if (todo.status === status) return todo;
+    return this.db.transaction(() => {
+      const t = now();
+      const ev = this.emit('todo.updated', todo.project_id, agentId, { todo_id: id, status, from: todo.status, by: agentId ?? 'human' });
+      this.db
+        .prepare('UPDATE todos SET status = ?, updated_by = ?, last_event_id = ?, updated_at = ?, done_at = ? WHERE id = ?')
+        .run(status, agentId ?? 'human', ev, t, status === 'done' ? t : null, id);
+      return this.getTodo(id);
+    })();
   }
 
   // ---------- artifacts ----------
@@ -620,10 +703,16 @@ export class Store {
       requests: this.listRequests(null, { scope: 'all' }).slice(0, 100),
       artifacts: this.listArtifacts().slice(0, 50),
       progress: this.recentProgress(30),
+      todos: this.listTodos({ status: 'open' }),
+      todos_done_24h: (
+        this.db.prepare(`SELECT COUNT(*) AS n FROM todos WHERE status = 'done' AND done_at > ?`).get(new Date(Date.now() - 86400_000).toISOString()) as {
+          n: number;
+        }
+      ).n,
       // Every agent ever seen, so messages from ended sessions still show a name.
-      directory: this.db.prepare('SELECT id, session_name, project_id, host, status FROM agents').all() as Pick<
+      directory: this.db.prepare('SELECT id, session_name, project_id, host, status, kind FROM agents').all() as Pick<
         Agent,
-        'id' | 'session_name' | 'project_id' | 'host' | 'status'
+        'id' | 'session_name' | 'project_id' | 'host' | 'status' | 'kind'
       >[],
     };
   }

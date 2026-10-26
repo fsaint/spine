@@ -7,8 +7,10 @@ import {
   CreateArtifactJsonSchema,
   CreateRequestSchema,
   CreateResponseSchema,
+  CreateTodoSchema,
   PatchRequestSchema,
   PatchSelfSchema,
+  PatchTodoSchema,
   ProgressSchema,
   RegisterAgentSchema,
   type SpineEvent,
@@ -16,6 +18,7 @@ import {
 import { HttpError, type Store } from './store.js';
 import { DASHBOARD_HTML, LOGIN_HTML } from './dashboard.js';
 import { HUD_HTML } from './hud.js';
+import { TODOS_HTML } from './todos.js';
 import { installHtml, installPrompt } from './install.js';
 
 export interface AppOptions {
@@ -137,7 +140,9 @@ export function createApp(store: Store, opts: AppOptions) {
         if (wantsHtml) return c.html(LOGIN_HTML(query ? 'That token is not right.' : null), 401);
         return c.json({ error: 'unauthorized' }, 401);
       }
-      if (r === 'view' && c.req.method !== 'GET' && c.req.method !== 'HEAD') {
+      // The one write the view token may make: Felipe ticking off a TODO from the wall display.
+      const todoTick = c.req.method === 'PATCH' && /^\/todos\/[^/]+$/.test(c.req.path) && !c.req.header('x-spine-session');
+      if (r === 'view' && c.req.method !== 'GET' && c.req.method !== 'HEAD' && !todoTick) {
         return c.json({ error: 'read-only token' }, 403);
       }
       if (query) {
@@ -234,6 +239,25 @@ export function createApp(store: Store, opts: AppOptions) {
     return c.json(store.inbox(c.get('session')!, since !== undefined ? Number(since) : undefined, { peek: c.req.query('peek') === '1' }));
   });
 
+  // ---------- todos ----------
+
+  app.post('/todos', async (c) => {
+    const body = await parse(c, CreateTodoSchema);
+    const session = c.get('session');
+    if (!session) throw new HttpError(401, 'X-Spine-Session required: TODOs are minted by agents');
+    return c.json({ todo: store.createTodo(session, body) });
+  });
+
+  app.get('/todos', (c) => c.json({ todos: store.listTodos({ status: c.req.query('status') ?? 'open', agent: c.req.query('agent') }) }));
+
+  app.get('/todos/:id', (c) => c.json({ todo: store.getTodo(c.req.param('id')) }));
+
+  // With a session: the creating agent (cancel only). Without: Felipe, from /hud/todos.
+  app.patch('/todos/:id', async (c) => {
+    const { status } = await parse(c, PatchTodoSchema);
+    return c.json({ todo: store.setTodoStatus(c.get('session'), c.req.param('id'), status) });
+  });
+
   // ---------- artifacts ----------
 
   const artifactUrl = (c: Context, id: string) => `${opts.publicUrl ?? new URL(c.req.url).origin}/artifacts/${id}/raw`;
@@ -300,6 +324,7 @@ export function createApp(store: Store, opts: AppOptions) {
   app.get('/api/snapshot', (c) => c.json(store.snapshot()));
   app.get('/', (c) => c.html(DASHBOARD_HTML));
   app.get('/hud', (c) => c.html(HUD_HTML));
+  app.get('/hud/todos', (c) => c.html(TODOS_HTML));
 
   return app;
 }
