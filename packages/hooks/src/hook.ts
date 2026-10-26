@@ -1,0 +1,134 @@
+/**
+ * Spine lifecycle hook. One entry point for every Claude Code hook event:
+ *   node hook.js <session-start|prompt-submit|tool-used|notification|stop|session-end>
+ *
+ * Fails open: if Spine is unreachable or anything throws, exit 0 with no
+ * output, so a Spine outage never blocks a session.
+ */
+import { execFileSync } from 'node:child_process';
+import { hostname } from 'node:os';
+import { basename } from 'node:path';
+import {
+  SpineClient,
+  clearWaitingFlag,
+  findClaudePid,
+  hasWaitingFlag,
+  readCursor,
+  removeCursor,
+  removeSessionFile,
+  setWaitingFlag,
+  writeCursor,
+  writeSessionFile,
+} from '@spine/shared';
+import { formatInbox } from './format.js';
+
+interface HookInput {
+  session_id: string;
+  cwd?: string;
+  hook_event_name?: string;
+  source?: string;
+  reason?: string;
+  message?: string;
+}
+
+const TIMEOUT_MS = Number(process.env.SPINE_HOOK_TIMEOUT_MS || 2000);
+
+function git(cwd: string, args: string[]): string | null {
+  try {
+    return execFileSync('git', args, { cwd, encoding: 'utf8', timeout: 1000, stdio: ['ignore', 'pipe', 'ignore'] }).trim() || null;
+  } catch {
+    return null;
+  }
+}
+
+async function readStdin(): Promise<HookInput> {
+  const chunks: Buffer[] = [];
+  for await (const c of process.stdin) chunks.push(c as Buffer);
+  return JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+}
+
+function emitContext(event: string, context: string | null) {
+  if (!context) return;
+  process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: event, additionalContext: context } }));
+}
+
+async function main() {
+  const event = process.argv[2];
+  const input = await readStdin();
+  if (!input.session_id) return;
+  const spine = new SpineClient({ sessionId: input.session_id, timeoutMs: TIMEOUT_MS });
+  const cwd = input.cwd || process.cwd();
+
+  switch (event) {
+    case 'session-start': {
+      const toplevel = git(cwd, ['rev-parse', '--show-toplevel']);
+      // Worktrees share the main checkout's remotes, so they land in the same project.
+      const firstRemote = git(cwd, ['remote'])?.split('\n')[0];
+      const remote =
+        git(cwd, ['remote', 'get-url', 'origin']) ?? (firstRemote ? git(cwd, ['remote', 'get-url', firstRemote]) : null);
+      const branch = git(cwd, ['branch', '--show-current']);
+      const host = hostname().replace(/\.local$/, '');
+      await spine.register({
+        session_id: input.session_id,
+        host,
+        cwd,
+        git_remote: remote,
+        git_toplevel: toplevel,
+        branch,
+        session_name: process.env.SPINE_AGENT_NAME || `${basename(toplevel || cwd)}${branch ? `@${branch}` : ''}`,
+        kind: 'claude-code',
+      });
+      const pid = findClaudePid();
+      if (pid) writeSessionFile(pid, input.session_id);
+      const inbox = await spine.inbox();
+      writeCursor(input.session_id, inbox.cursor);
+      emitContext('SessionStart', formatInbox(inbox, true, spine.url));
+      break;
+    }
+
+    case 'prompt-submit': {
+      clearWaitingFlag(input.session_id);
+      await spine.patchSelf({ waiting: null });
+      const since = readCursor(input.session_id);
+      const inbox = await spine.inbox(since);
+      writeCursor(input.session_id, inbox.cursor);
+      emitContext('UserPromptSubmit', formatInbox(inbox, since === undefined, spine.url));
+      break;
+    }
+
+    case 'tool-used': {
+      // Runs after every tool call; only talks to Spine if a permission prompt marked us waiting.
+      if (!hasWaitingFlag(input.session_id)) break;
+      clearWaitingFlag(input.session_id);
+      await spine.patchSelf({ waiting: null });
+      break;
+    }
+
+    case 'notification': {
+      setWaitingFlag(input.session_id);
+      await spine.patchSelf({ waiting: input.message || 'needs your attention' });
+      break;
+    }
+
+    case 'stop': {
+      // keep_reason: a specific reason from spine_wait_on_user beats the generic one.
+      await spine.patchSelf({ waiting: 'turn finished, awaiting your input', keep_reason: true });
+      break;
+    }
+
+    case 'session-end': {
+      await spine.end();
+      const pid = findClaudePid();
+      if (pid) removeSessionFile(pid, input.session_id);
+      removeCursor(input.session_id);
+      clearWaitingFlag(input.session_id);
+      break;
+    }
+  }
+}
+
+main()
+  .catch((err) => {
+    if (process.env.SPINE_DEBUG) process.stderr.write(`[spine hook] ${err?.stack || err}\n`);
+  })
+  .finally(() => process.exit(0));

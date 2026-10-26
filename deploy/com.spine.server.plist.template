@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.spine.server</string>
+  <key>ProgramArguments</key>
+  <array><string>__NODE__</string><string>__APP__/packages/server/dist/main.js</string></array>
+  <key>WorkingDirectory</key><string>__APP__</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>SPINE_DATA</key><string>__DATA__</string>
+    <key>SPINE_HOST</key><string>__BIND__</string>
+    <key>SPINE_PORT</key><string>7700</string>
+    <key>SPINE_TOKEN</key><string>__TOKEN__</string>
+    <key>SPINE_PUBLIC_URL</key><string>__PUBLIC_URL__</string>
+  </dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>StandardOutPath</key><string>__DATA__/server.log</string>
+  <key>StandardErrorPath</key><string>__DATA__/server.log</string>
+</dict>
+</plist>

@@ -1,0 +1,291 @@
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { SpineClient, SpineError, normalizeRemote } from '@spine/shared';
+import { openDb } from '../src/db.js';
+import { Store } from '../src/store.js';
+import { createApp } from '../src/app.js';
+
+const TOKEN = 'test-token';
+let dir: string;
+let store: Store;
+let app: ReturnType<typeof createApp>;
+
+function client(sessionId: string | null = null, token: string | null = TOKEN) {
+  return new SpineClient({
+    url: 'http://spine.test',
+    token,
+    sessionId,
+    fetch: ((input: string, init?: RequestInit) => app.request(input, init)) as typeof fetch,
+  });
+}
+
+async function agent(id: string, opts: { cwd?: string; remote?: string | null; name?: string; branch?: string } = {}) {
+  const c = client(id);
+  await c.register({
+    session_id: id,
+    host: 'mac',
+    cwd: opts.cwd ?? '/Users/f/git/spine',
+    git_remote: opts.remote === undefined ? 'git@github.com:fsaint/spine.git' : opts.remote,
+    git_toplevel: opts.cwd ?? '/Users/f/git/spine',
+    branch: opts.branch ?? 'main',
+    session_name: opts.name ?? id,
+    kind: 'claude-code',
+  });
+  return c;
+}
+
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), 'spine-test-'));
+  store = new Store(openDb(':memory:'), dir);
+  app = createApp(store, { token: TOKEN, publicUrl: 'https://spine.example', pluginZip: Buffer.from('PK-fake-zip') });
+});
+afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+describe('normalizeRemote', () => {
+  it('maps ssh and https forms to one key', () => {
+    expect(normalizeRemote('git@github.com:fsaint/Spine.git')).toBe('github.com/fsaint/spine');
+    expect(normalizeRemote('https://github.com/fsaint/spine.git')).toBe('github.com/fsaint/spine');
+    expect(normalizeRemote('ssh://git@github.com:22/fsaint/spine')).toBe('github.com/fsaint/spine');
+    expect(normalizeRemote('https://user:pw@github.com/fsaint/spine/')).toBe('github.com/fsaint/spine');
+    expect(normalizeRemote('')).toBeNull();
+  });
+});
+
+describe('auth', () => {
+  it('rejects missing or wrong tokens', async () => {
+    await expect(client(null, null).listAgents()).rejects.toMatchObject({ status: 401 });
+    await expect(client(null, 'nope').listAgents()).rejects.toMatchObject({ status: 401 });
+    expect((await client().listAgents()).agents).toEqual([]);
+  });
+  it('shows a sign-in page to browsers and accepts the token by form', async () => {
+    const page = await app.request('/', { headers: { accept: 'text/html' } });
+    expect(page.status).toBe(401);
+    expect(await page.text()).toContain('action="/login"');
+
+    const bad = await app.request('/login', { method: 'POST', body: new URLSearchParams({ token: 'nope' }) });
+    expect(bad.status).toBe(401);
+
+    const ok = await app.request('/login', { method: 'POST', body: new URLSearchParams({ token: TOKEN }) });
+    expect(ok.status).toBe(303);
+    const cookie = ok.headers.get('set-cookie')!;
+    expect(cookie).toContain('SameSite=Lax');
+    const dash = await app.request('/', { headers: { accept: 'text/html', cookie: cookie.split(';')[0]! } });
+    expect(dash.status).toBe(200);
+
+    const link = await app.request(`/?token=${TOKEN}`, { headers: { accept: 'text/html' } });
+    expect(link.status).toBe(303);
+    expect(link.headers.get('location')).toBe('/');
+  });
+
+  it('requires a registered session for self routes', async () => {
+    await expect(client(null).progress('x')).rejects.toMatchObject({ status: 401 });
+    await expect(client('ghost').progress('x')).rejects.toMatchObject({ status: 404 });
+  });
+});
+
+describe('plugin distribution', () => {
+  it('serves the marketplace, zip and install prompt without a token', async () => {
+    const m = await (await app.request('/plugin/marketplace.json')).json();
+    expect(m.plugins[0].name).toBe('spine');
+    expect(m.plugins[0].source).toMatchObject({ source: 'archive', url: 'https://spine.example/plugin/spine.zip' });
+    expect(m.plugins[0].source.sha256).toMatch(/^[0-9a-f]{64}$/);
+
+    const zip = await app.request('/plugin/spine.zip');
+    expect(zip.status).toBe(200);
+    expect(Buffer.from(await zip.arrayBuffer()).toString()).toBe('PK-fake-zip');
+
+    const prompt = await (await app.request('/install.txt')).text();
+    expect(prompt).toContain('claude plugin marketplace add https://spine.example/plugin/marketplace.json');
+    expect(prompt).not.toContain(TOKEN);
+    expect((await app.request('/install')).status).toBe(200);
+  });
+});
+
+describe('registration and projects', () => {
+  it('groups two agents in the same path, and a worktree, into one project', async () => {
+    const a = await agent('s-a');
+    await agent('s-b');
+    await agent('s-wt', { cwd: '/Users/f/git/spine/.claude/worktrees/x', branch: 'feature' });
+    const { projects } = await a.listProjects();
+    expect(projects).toHaveLength(1);
+    expect(projects[0]!.key).toBe('github.com/fsaint/spine');
+    expect(projects[0]!.live_agents).toBe(3);
+
+    const inbox = await a.inbox();
+    expect(inbox.me.id).toBe('s-a');
+    expect(inbox.siblings.map((s) => s.id).sort()).toEqual(['s-b', 's-wt']);
+  });
+
+  it('falls back to host:path when there is no remote', async () => {
+    const a = await agent('s-a', { cwd: '/tmp/scratch', remote: null });
+    expect((await a.me()).project.key).toBe('mac:/tmp/scratch');
+  });
+
+  it('tracks waiting on the user and clears it', async () => {
+    const a = await agent('s-a');
+    await a.patchSelf({ waiting: 'permission prompt' });
+    const first = (await a.me()).agent;
+    expect(first.status).toBe('waiting');
+    await a.patchSelf({ waiting: 'turn finished' });
+    const second = (await a.me()).agent;
+    expect(second.waiting_since).toBe(first.waiting_since);
+    expect(second.waiting_reason).toBe('turn finished');
+    await a.patchSelf({ waiting: null });
+    expect((await a.me()).agent.status).toBe('online');
+  });
+
+  it('keep_reason preserves a specific waiting reason over the generic Stop one', async () => {
+    const a = await agent('s-a');
+    await a.patchSelf({ waiting: 'turn finished', keep_reason: true });
+    expect((await a.me()).agent.waiting_reason).toBe('turn finished');
+    await a.patchSelf({ waiting: null });
+    await a.patchSelf({ waiting: 'need a schema decision' });
+    await a.patchSelf({ waiting: 'turn finished', keep_reason: true });
+    expect((await a.me()).agent.waiting_reason).toBe('need a schema decision');
+  });
+
+  it('reports sibling joins and leaves after the cursor', async () => {
+    const a = await agent('s-a');
+    const { cursor } = await a.inbox();
+    const b = await agent('s-b');
+    await b.end();
+    const delta = await a.inbox(cursor);
+    expect(delta.sibling_events.map((e) => e.type)).toEqual(['agent.registered', 'agent.ended']);
+    expect(delta.siblings).toEqual([]);
+  });
+});
+
+describe('requests', () => {
+  it('delegates to an agent, responds, and the sender sees the response in its inbox', async () => {
+    const a = await agent('s-a');
+    const b = await agent('s-b', { cwd: '/Users/f/git/other', remote: 'git@github.com:fsaint/other.git' });
+    const { cursor } = await a.inbox();
+
+    const { request } = await a.delegate({ to: 's-b', what: 'Run tests', why: 'pre-merge', done: 'pass/fail' });
+    expect(request.status).toBe('proposed');
+    expect(request.to_agent).toBe('s-b');
+
+    const bInbox = await b.inbox();
+    expect(bInbox.requests.map((r) => r.id)).toEqual([request.id]);
+
+    await b.setRequestStatus(request.id, 'accepted');
+    await b.respond(request.id, 'all green');
+    await b.setRequestStatus(request.id, 'done');
+
+    const aDelta = await a.inbox(cursor);
+    expect(aDelta.responses.map((r) => r.body)).toEqual(['all green']);
+    expect(aDelta.responses[0]!.request_what).toBe('Run tests');
+    expect((await b.inbox()).requests).toEqual([]);
+  });
+
+  it('project-addressed requests are visible to all siblings until one claims them', async () => {
+    const sender = await agent('s-x', { cwd: '/Users/f/git/other', remote: 'git@github.com:fsaint/other.git' });
+    const a = await agent('s-a');
+    const b = await agent('s-b');
+
+    const { request } = await sender.delegate({ to: 'github.com/fsaint/spine', what: 'Fix lint' });
+    expect(request.to_agent).toBeNull();
+    expect((await a.inbox()).requests).toHaveLength(1);
+    expect((await b.inbox()).requests).toHaveLength(1);
+
+    await a.setRequestStatus(request.id, 'accepted');
+    expect((await a.inbox()).requests).toHaveLength(1);
+    expect((await b.inbox()).requests).toHaveLength(0);
+    await expect(b.setRequestStatus(request.id, 'in_progress')).rejects.toMatchObject({ status: 409 });
+  });
+
+  it('resolves projects by name and remote url, and reports ambiguity', async () => {
+    const sender = await agent('s-x', { cwd: '/tmp/x', remote: null });
+    await agent('s-a');
+    expect((await sender.delegate({ to: 'spine', what: 'a' })).request.to_agent).toBeNull();
+    expect((await sender.delegate({ to: 'https://github.com/fsaint/spine', what: 'b' })).request.to_agent).toBeNull();
+
+    await agent('s-c', { cwd: '/Users/f/git/spine2', remote: 'git@gitlab.com:someone/spine.git' });
+    const err = await sender.delegate({ to: 'spine', what: 'c' }).catch((e) => e);
+    expect(err).toBeInstanceOf(SpineError);
+    expect(err.status).toBe(409);
+    expect(err.body.candidates).toHaveLength(2);
+  });
+
+  it('releases an ended agent’s requests back to the project as proposed', async () => {
+    const sender = await agent('s-x', { cwd: '/tmp/x', remote: null });
+    const a = await agent('s-a');
+    const b = await agent('s-b');
+    const { request } = await sender.delegate({ to: 's-a', what: 'Refactor' });
+    await a.setRequestStatus(request.id, 'accepted');
+    expect((await b.inbox()).requests).toHaveLength(0);
+
+    expect((await a.end()).released).toBe(1);
+    const bInbox = await b.inbox();
+    expect(bInbox.requests).toHaveLength(1);
+    expect(bInbox.requests[0]).toMatchObject({ status: 'proposed', to_agent: null, claimed_by: null });
+  });
+
+  it('only the sender may cancel; only recipients may accept', async () => {
+    const sender = await agent('s-x', { cwd: '/tmp/x', remote: null });
+    const a = await agent('s-a');
+    const { request } = await sender.delegate({ to: 's-a', what: 'Do it' });
+    await expect(sender.setRequestStatus(request.id, 'accepted')).rejects.toMatchObject({ status: 403 });
+    await expect(a.setRequestStatus(request.id, 'cancelled')).rejects.toMatchObject({ status: 403 });
+    await sender.setRequestStatus(request.id, 'cancelled');
+    await expect(a.setRequestStatus(request.id, 'accepted')).rejects.toMatchObject({ status: 409 });
+  });
+
+  it('inbox since-cursor only returns changed requests', async () => {
+    const sender = await agent('s-x', { cwd: '/tmp/x', remote: null });
+    const a = await agent('s-a');
+    await sender.delegate({ to: 's-a', what: 'one' });
+    const { cursor } = await a.inbox();
+    expect((await a.inbox(cursor)).requests).toEqual([]);
+    await sender.delegate({ to: 's-a', what: 'two' });
+    expect((await a.inbox(cursor)).requests.map((r) => r.what)).toEqual(['two']);
+  });
+
+  it('refuses delegating to self or to an offline agent', async () => {
+    const a = await agent('s-a');
+    const b = await agent('s-b');
+    await expect(a.delegate({ to: 's-a', what: 'x' })).rejects.toMatchObject({ status: 400 });
+    await b.end();
+    await expect(a.delegate({ to: 's-b', what: 'x' })).rejects.toMatchObject({ status: 409 });
+  });
+});
+
+describe('artifacts', () => {
+  it('stores HTML and files, links them to responses, and serves raw bytes sandboxed', async () => {
+    const sender = await agent('s-x', { cwd: '/tmp/x', remote: null });
+    const a = await agent('s-a');
+    const { request } = await sender.delegate({ to: 's-a', what: 'Report' });
+
+    const html = await a.putArtifact({ name: 'report.html', content: '<h1>Hi</h1>' });
+    const png = await a.putArtifact({
+      name: 'dot.png',
+      mime: 'image/png',
+      content: Buffer.from([0x89, 0x50, 0x4e, 0x47]).toString('base64'),
+      encoding: 'base64',
+    });
+    expect(html.url).toBe(`https://spine.example/artifacts/${html.artifact.id}/raw`);
+
+    await a.respond(request.id, 'see report', [html.artifact.id]);
+    expect((await a.listArtifacts({ request: request.id })).artifacts.map((x) => x.id)).toEqual([html.artifact.id]);
+
+    const res = await app.request(`/artifacts/${html.artifact.id}/raw`, { headers: { authorization: `Bearer ${TOKEN}` } });
+    expect(res.headers.get('content-security-policy')).toContain('sandbox');
+    expect(await res.text()).toBe('<h1>Hi</h1>');
+
+    const raw = await a.getArtifactContent(png.artifact.id);
+    expect([...raw.bytes]).toEqual([0x89, 0x50, 0x4e, 0x47]);
+
+    await expect(a.respond(request.id, 'bad', ['art_nope'])).rejects.toMatchObject({ status: 400 });
+  });
+});
+
+describe('stale sweep', () => {
+  it('marks agents offline after the stale window', async () => {
+    await agent('s-a');
+    store.db.prepare(`UPDATE agents SET last_seen = '2000-01-01T00:00:00.000Z'`).run();
+    expect(store.sweepStale(12)).toBe(1);
+    expect(store.agentView('s-a')!.status).toBe('offline');
+  });
+});

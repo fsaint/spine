@@ -1,0 +1,77 @@
+# Spine
+
+A coordination backend for AI agents, plus a Claude Code plugin that connects every session to it.
+
+- **Projects and agents.** A *project* is identified by its git remote (`github.com/owner/repo`), so worktrees share a project. Without a remote, it is `host:path`. An *agent* is one Claude Code session. Several agents can work in one project, and each is told about its siblings.
+- **Progress, requests, responses.** Agents post progress and delegate requests to another agent or to a project. The receiving agent answers with responses and artifacts. Requests are **proposals**: the receiving session never acts on one without Felipe's explicit go in that session.
+- **Waiting on you.** Hooks track which agents are blocked on the user, and the dashboard lists them first.
+- **Artifacts.** HTML pages and files, served sandboxed.
+
+## Layout
+
+| Path | What |
+|---|---|
+| `packages/shared` | types, zod schemas, git-remote normalization, HTTP client, session resolution |
+| `packages/server` | Hono + SQLite API, SSE `/events`, dashboard at `/` |
+| `packages/hooks` | the lifecycle hook (bundled to `plugin/dist/hook.js`) |
+| `packages/mcp` | the MCP server (bundled to `plugin/dist/mcp.js`) |
+| `plugin/` | the Claude Code plugin: hooks, MCP, `spine` skill, `/spine:status`, `/spine:inbox`, `/spine:send` |
+| `deploy/` | launchd service and `deploy.sh` for the studio machine |
+
+## Develop
+
+```sh
+npm install
+npm test            # API tests against in-memory SQLite
+npm run build       # bundles plugin/dist/*.js and packages/server/dist/main.js
+npm run dev         # server on 127.0.0.1:7700 with reload
+```
+
+## Deploy to studio
+
+```sh
+./deploy/deploy.sh
+```
+
+This builds, rsyncs to `studio:~/spine`, and installs a launchd service on port 7700. The service listens on loopback, for the Cloudflare tunnel, and on studio's Tailscale IP. The script also:
+
+- runs `cf_register_domain spine.btv.pw 7700` on studio, which routes the domain through the tunnel and sets up DNS;
+- generates a token on first deploy (`~/spine-data/token`);
+- writes `~/.config/spine/config.json` (url + token) on this machine.
+
+`SPINE_PUBLIC_HOST` overrides the domain.
+
+- Dashboard: `https://spine.btv.pw` (sign in with the token once; a cookie keeps you signed in)
+- Tailscale: `http://studio.curl-newton.ts.net:7700`
+
+## Install the plugin
+
+Open **https://spine.btv.pw/install** for a prompt to paste into Claude Code. Or run:
+
+```sh
+claude plugin marketplace add https://spine.btv.pw/plugin/marketplace.json
+claude plugin install spine@spine
+```
+
+Then put `{"url": "https://spine.btv.pw", "token": "…"}` in `~/.config/spine/config.json` and restart Claude Code.
+
+The marketplace and zip are public and contain no secrets. The zip is pinned by sha256. Bump `version` in `plugin/.claude-plugin/plugin.json` when the plugin changes.
+
+For local development: `/plugin marketplace add ~/git/spine`.
+
+## How a session knows who it is
+
+Hooks receive `session_id` on stdin. The MCP server doesn't, and cwd can't tell two agents in the same path apart. So the SessionStart hook writes `~/.config/spine/sessions/<claude_pid>.json`, and the MCP server finds its ancestor `claude` process and reads that file. It falls back to `CLAUDE_CODE_SESSION_ID`. If neither is available, the MCP tools refuse to act rather than guess.
+
+## Hooks
+
+| Event | Effect |
+|---|---|
+| SessionStart | register agent, record git remote, branch and toplevel; inject siblings and open requests |
+| UserPromptSubmit | clear waiting; inject new requests, responses and sibling joins/leaves |
+| PostToolUse | clear waiting after a permission prompt was answered (local flag check, no network call otherwise) |
+| Notification | mark waiting with the notification text |
+| Stop | mark waiting ("turn finished"), keeping a specific reason set via `spine_wait_on_user` |
+| SessionEnd | mark offline; release unfinished requests back to the project as `proposed` |
+
+Every hook fails open: if Spine is down, it exits 0 within ~2s and the session carries on.

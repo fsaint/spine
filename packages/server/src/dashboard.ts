@@ -1,0 +1,218 @@
+export const DASHBOARD_HTML = /* html */ `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Spine</title>
+<style>
+  :root {
+    --bg: #f6f5f2; --panel: #ffffff; --ink: #1d1d1b; --muted: #6b6a66; --line: #e3e1db;
+    --accent: #3d5afe; --wait: #c2410c; --wait-bg: #fff4ec; --ok: #15803d; --idle: #9a9893;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #151514; --panel: #1f1f1d; --ink: #ecebe7; --muted: #a09e98; --line: #33322f;
+      --accent: #8c9eff; --wait: #fb923c; --wait-bg: #2b1d12; --ok: #4ade80; --idle: #6b6a66; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.45 ui-sans-serif, system-ui, -apple-system, sans-serif; }
+  header { display: flex; align-items: baseline; gap: 12px; padding: 18px 16px 8px; max-width: 1200px; margin: 0 auto; }
+  header h1 { margin: 0; font-size: 20px; letter-spacing: -0.01em; }
+  header .live { color: var(--muted); font-size: 12px; }
+  header .live.on::before { content: '●'; color: var(--ok); margin-right: 4px; }
+  main { max-width: 1200px; margin: 0 auto; padding: 0 16px 40px; display: grid; gap: 16px; }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; min-width: 0; }
+  section h2 { margin: 0 0 10px; font-size: 13px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
+  .grid2 { display: grid; gap: 16px; grid-template-columns: 1fr; }
+  @media (min-width: 900px) { .grid2 { grid-template-columns: 3fr 2fr; } }
+  .waiting { border-color: var(--wait); background: var(--wait-bg); }
+  .waiting h2 { color: var(--wait); }
+  .empty { color: var(--muted); font-style: italic; }
+  .row { display: flex; gap: 10px; align-items: baseline; padding: 6px 0; border-top: 1px solid var(--line); flex-wrap: wrap; }
+  .row:first-of-type { border-top: 0; }
+  .name { font-weight: 600; }
+  .muted { color: var(--muted); }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+  .pill { display: inline-block; padding: 0 7px; border-radius: 999px; font-size: 11px; font-weight: 600; border: 1px solid currentColor; }
+  .s-online { color: var(--ok); } .s-waiting { color: var(--wait); } .s-idle, .s-offline { color: var(--idle); }
+  .r-proposed { color: var(--wait); } .r-accepted, .r-in_progress { color: var(--accent); } .r-done { color: var(--ok); }
+  .r-declined, .r-cancelled { color: var(--idle); }
+  .project { margin-top: 10px; }
+  .project:first-child { margin-top: 0; }
+  .project h3 { margin: 0 0 4px; font-size: 14px; }
+  .req { padding: 8px 0; border-top: 1px solid var(--line); }
+  .req:first-child { border-top: 0; }
+  .req .what { font-weight: 600; }
+  .resp { margin: 6px 0 0 12px; padding-left: 10px; border-left: 2px solid var(--line); white-space: pre-wrap; }
+  a { color: var(--accent); }
+  .filters { display: flex; gap: 6px; margin-bottom: 8px; flex-wrap: wrap; }
+  .filters button { font: inherit; font-size: 12px; background: none; border: 1px solid var(--line); color: var(--ink); border-radius: 6px; padding: 2px 8px; cursor: pointer; }
+  .filters button.on { border-color: var(--accent); color: var(--accent); }
+  dialog { width: min(1000px, 96vw); height: 86vh; padding: 0; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--ink); }
+  dialog .bar { display: flex; justify-content: space-between; align-items: center; padding: 8px 12px; border-bottom: 1px solid var(--line); }
+  dialog iframe { width: 100%; height: calc(100% - 42px); border: 0; background: #fff; }
+  dialog button { font: inherit; background: none; border: 1px solid var(--line); color: var(--ink); border-radius: 6px; padding: 2px 10px; cursor: pointer; }
+</style>
+</head>
+<body>
+<header><h1>Spine</h1><span id="live" class="live">connecting…</span></header>
+<main>
+  <section id="waiting" class="waiting"><h2>Waiting on you</h2><div id="waiting-list"></div></section>
+  <div class="grid2">
+    <section><h2>Projects &amp; agents</h2><div id="projects"></div></section>
+    <section><h2>Recent progress</h2><div id="progress"></div></section>
+  </div>
+  <section><h2>Requests</h2>
+    <div class="filters" id="req-filters"></div>
+    <div id="requests"></div>
+  </section>
+  <section><h2>Artifacts</h2><div id="artifacts"></div></section>
+</main>
+<dialog id="viewer"><div class="bar"><span id="viewer-title" class="name"></span><span><a id="viewer-open" target="_blank" rel="noopener">open</a> <button id="viewer-close">close</button></span></div><iframe id="viewer-frame" sandbox="allow-scripts allow-popups allow-forms"></iframe></dialog>
+<script>
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const ago = (iso) => {
+  if (!iso) return '';
+  const s = Math.max(0, (Date.now() - new Date(iso).getTime()) / 1000);
+  if (s < 60) return Math.floor(s) + 's';
+  if (s < 3600) return Math.floor(s / 60) + 'm';
+  if (s < 86400) return Math.floor(s / 3600) + 'h';
+  return Math.floor(s / 86400) + 'd';
+};
+let state = null;
+let reqFilter = 'open';
+const OPEN = ['proposed', 'accepted', 'in_progress'];
+
+function agentLabel(id) {
+  const a = state.agents.find((x) => x.id === id);
+  if (!a) return '<span class="mono muted">' + esc(id.slice(0, 8)) + '</span>';
+  return esc(a.session_name || a.project_name) + ' <span class="mono muted">' + esc(a.id.slice(0, 8)) + '</span>';
+}
+function projectName(id) {
+  const p = state.projects.find((x) => x.id === id);
+  return p ? esc(p.display_name) : esc(id);
+}
+
+function render() {
+  const waiting = state.agents.filter((a) => a.status === 'waiting')
+    .sort((a, b) => (a.waiting_since || '').localeCompare(b.waiting_since || ''));
+  $('waiting-list').innerHTML = waiting.length ? waiting.map((a) =>
+    '<div class="row"><span class="name">' + esc(a.project_name) + '</span>' +
+    '<span class="muted">' + esc(a.session_name || a.id.slice(0, 8)) + (a.branch ? ' · ' + esc(a.branch) : '') + '</span>' +
+    '<span>' + esc(a.waiting_reason) + '</span><span class="muted">' + ago(a.waiting_since) + '</span></div>').join('')
+    : '<div class="empty">No agent is waiting on you.</div>';
+
+  const byProject = new Map();
+  for (const a of state.agents) {
+    if (!byProject.has(a.project_id)) byProject.set(a.project_id, []);
+    byProject.get(a.project_id).push(a);
+  }
+  $('projects').innerHTML = byProject.size ? [...byProject.entries()].map(([pid, agents]) => {
+    const p = state.projects.find((x) => x.id === pid) || { display_name: pid, key: '' };
+    return '<div class="project"><h3>' + esc(p.display_name) + ' <span class="mono muted">' + esc(p.key) + '</span></h3>' +
+      agents.map((a) => '<div class="row"><span class="pill s-' + a.status + '">' + a.status + '</span>' +
+        '<span class="name">' + esc(a.session_name || a.id.slice(0, 8)) + '</span>' +
+        (a.branch ? '<span class="mono muted">' + esc(a.branch) + '</span>' : '') +
+        '<span class="muted">' + esc(a.current_task || a.last_progress || '') + '</span>' +
+        '<span class="muted">' + ago(a.last_seen) + '</span></div>').join('') + '</div>';
+  }).join('') : '<div class="empty">No live agents.</div>';
+
+  $('progress').innerHTML = state.progress.length ? state.progress.map((p) =>
+    '<div class="row"><span class="muted">' + ago(p.created_at) + '</span><span class="name">' + projectName(p.project_id) +
+    '</span><span>' + esc(p.message) + '</span></div>').join('') : '<div class="empty">Nothing yet.</div>';
+
+  const filters = ['open', 'all', 'done'];
+  $('req-filters').innerHTML = filters.map((f) => '<button data-f="' + f + '" class="' + (f === reqFilter ? 'on' : '') + '">' + f + '</button>').join('');
+  const reqs = state.requests.filter((r) => reqFilter === 'all' ? true : reqFilter === 'open' ? OPEN.includes(r.status) : !OPEN.includes(r.status));
+  $('requests').innerHTML = reqs.length ? reqs.map((r) =>
+    '<div class="req"><span class="pill r-' + r.status + '">' + r.status.replace('_', ' ') + '</span> <span class="what">' + esc(r.what) + '</span>' +
+    '<div class="muted">' + agentLabel(r.from_agent) + ' → ' + (r.to_agent ? agentLabel(r.to_agent) : projectName(r.to_project) + ' (project)') +
+    (r.claimed_by ? ' · claimed by ' + agentLabel(r.claimed_by) : '') + ' · ' + ago(r.created_at) + '</div>' +
+    (r.why ? '<div><span class="muted">Why:</span> ' + esc(r.why) + '</div>' : '') +
+    (r.done_criteria ? '<div><span class="muted">Done:</span> ' + esc(r.done_criteria) + '</div>' : '') +
+    r.responses.map((s) => '<div class="resp"><span class="muted">' + agentLabel(s.from_agent) + ' · ' + ago(s.created_at) + '</span>\\n' + esc(s.body) +
+      s.artifact_ids.map((id) => ' <a href="#" data-art="' + esc(id) + '">' + esc(id) + '</a>').join('') + '</div>').join('') +
+    '</div>').join('') : '<div class="empty">No requests.</div>';
+
+  $('artifacts').innerHTML = state.artifacts.length ? state.artifacts.map((a) =>
+    '<div class="row"><a href="#" data-art="' + esc(a.id) + '" class="name">' + esc(a.name) + '</a><span class="mono muted">' + esc(a.mime) +
+    ' · ' + Math.ceil(a.size / 1024) + ' KB</span><span class="muted">' + (a.agent_id ? agentLabel(a.agent_id) : '') + ' · ' + ago(a.created_at) + '</span></div>').join('')
+    : '<div class="empty">No artifacts.</div>';
+}
+
+document.addEventListener('click', (e) => {
+  const f = e.target.closest('[data-f]');
+  if (f) { reqFilter = f.dataset.f; render(); return; }
+  const art = e.target.closest('[data-art]');
+  if (art) {
+    e.preventDefault();
+    const id = art.dataset.art;
+    const meta = state.artifacts.find((a) => a.id === id);
+    const url = '/artifacts/' + encodeURIComponent(id) + '/raw';
+    if (meta && !/^(text\\/html|image\\/|text\\/plain|application\\/pdf)/.test(meta.mime)) { location.href = url; return; }
+    $('viewer-title').textContent = meta ? meta.name : id;
+    $('viewer-open').href = url;
+    $('viewer-frame').src = url;
+    $('viewer').showModal();
+  }
+});
+$('viewer-close').onclick = () => { $('viewer').close(); $('viewer-frame').src = 'about:blank'; };
+
+let pending = null;
+async function refresh() {
+  const res = await fetch('/api/snapshot', { credentials: 'same-origin' });
+  if (!res.ok) { $('live').textContent = res.status === 401 ? 'unauthorized: open /?token=…' : 'error ' + res.status; return; }
+  state = await res.json();
+  render();
+}
+function scheduleRefresh() { clearTimeout(pending); pending = setTimeout(refresh, 250); }
+
+function connect() {
+  const es = new EventSource('/events');
+  es.onopen = () => { $('live').textContent = 'live'; $('live').classList.add('on'); };
+  es.onerror = () => { $('live').textContent = 'reconnecting…'; $('live').classList.remove('on'); };
+  es.onmessage = scheduleRefresh;
+  for (const t of ['project.created', 'agent.registered', 'agent.updated', 'agent.ended', 'progress', 'request.created',
+    'request.updated', 'request.released', 'response.created', 'artifact.created']) es.addEventListener(t, scheduleRefresh);
+}
+refresh().then(connect);
+setInterval(() => state && render(), 30000);
+</script>
+</body>
+</html>`;
+
+const escapeHtml = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+
+export const LOGIN_HTML = (error: string | null) => /* html */ `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Spine</title>
+<style>
+  :root { --bg: #f6f5f2; --panel: #fff; --ink: #1d1d1b; --muted: #6b6a66; --line: #e3e1db; --accent: #3d5afe; --err: #b91c1c; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #151514; --panel: #1f1f1d; --ink: #ecebe7; --muted: #a09e98; --line: #33322f; --accent: #8c9eff; --err: #f87171; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 16px; background: var(--bg); color: var(--ink);
+    font: 14px/1.45 ui-sans-serif, system-ui, -apple-system, sans-serif; }
+  form { width: min(380px, 100%); background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 22px; }
+  h1 { margin: 0 0 4px; font-size: 20px; }
+  p { margin: 0 0 16px; color: var(--muted); }
+  code { font-size: 12px; }
+  input { width: 100%; font: inherit; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--ink); }
+  button { margin-top: 12px; width: 100%; font: inherit; font-weight: 600; padding: 8px; border: 0; border-radius: 6px; background: var(--accent); color: #fff; cursor: pointer; }
+  .err { color: var(--err); margin: 0 0 12px; }
+</style>
+</head>
+<body>
+<form method="post" action="/login">
+  <h1>Spine</h1>
+  <p>Paste the access token. It's the <code>token</code> in <code>~/.config/spine/config.json</code>.</p>
+  ${error ? `<div class="err">${escapeHtml(error)}</div>` : ''}
+  <input name="token" type="password" autocomplete="current-password" placeholder="token" autofocus required>
+  <button type="submit">Sign in</button>
+</form>
+</body>
+</html>`;

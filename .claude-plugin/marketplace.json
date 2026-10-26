@@ -1,0 +1,12 @@
+{
+  "name": "spine",
+  "description": "Spine: coordination backend for Claude Code agents.",
+  "owner": { "name": "Felipe Saint-Jean" },
+  "plugins": [
+    {
+      "name": "spine",
+      "source": "./plugin",
+      "description": "Claude Code plugin for the Spine agent coordination backend."
+    }
+  ]
+}
