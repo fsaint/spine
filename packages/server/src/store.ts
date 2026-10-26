@@ -147,13 +147,17 @@ export class Store {
 
   patchSelf(
     agentId: string,
-    patch: { current_task?: string | null; waiting?: string | null; keep_reason?: boolean },
+    patch: { current_task?: string | null; waiting?: string | null; keep_reason?: boolean; session_name?: string },
   ): AgentView {
     const a = this.requireAgent(agentId);
     this.db.transaction(() => {
       const t = now();
       if (patch.current_task !== undefined) {
         this.db.prepare('UPDATE agents SET current_task = ? WHERE id = ?').run(patch.current_task, agentId);
+      }
+      if (patch.session_name !== undefined && patch.session_name !== a.session_name) {
+        this.db.prepare('UPDATE agents SET session_name = ? WHERE id = ?').run(patch.session_name, agentId);
+        this.emit('agent.renamed', a.project_id, agentId, { from: a.session_name, to: patch.session_name });
       }
       if (patch.waiting !== undefined) {
         if (patch.waiting) {
@@ -172,7 +176,8 @@ export class Store {
         }
       }
       this.db.prepare('UPDATE agents SET last_seen = ?, ended_at = NULL WHERE id = ?').run(t, agentId);
-      this.emit('agent.updated', a.project_id, agentId, patch as Record<string, unknown>);
+      const { session_name: _name, ...rest } = patch;
+      if (Object.keys(rest).length) this.emit('agent.updated', a.project_id, agentId, rest as Record<string, unknown>);
     })();
     return this.agentView(agentId)!;
   }

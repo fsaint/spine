@@ -76,11 +76,11 @@ Hooks receive `session_id` on stdin. The MCP server doesn't, and cwd can't tell 
 
 | Event | Effect |
 |---|---|
-| SessionStart | register agent, record git remote, branch and toplevel; inject siblings and open requests |
-| UserPromptSubmit | clear waiting; inject new requests, responses and sibling joins/leaves |
+| SessionStart | register agent, record git remote, branch and toplevel; inject siblings and open requests. The name is the session's `/rename` title if it has one |
+| UserPromptSubmit | clear waiting; sync a `/rename`d name; inject new requests, responses and sibling joins/leaves |
 | PostToolUse | clear waiting after a permission prompt was answered (local flag check, no network call otherwise) |
 | Notification | mark waiting with the notification text |
-| Stop | mark waiting ("turn finished"), keeping a specific reason set via `spine_wait_on_user` |
+| Stop | mark waiting ("turn finished"), keeping a specific reason set via `spine_wait_on_user`; sync a `/rename`d name |
 | SessionEnd | mark offline; release unfinished requests back to the project as `proposed` |
 
 Every hook fails open: if Spine is down, it exits 0 within ~2s and the session carries on.

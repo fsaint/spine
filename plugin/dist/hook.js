@@ -4068,7 +4068,9 @@ var PatchSelfSchema = external_exports.object({
   /** A string marks the agent waiting on the user; null clears it. */
   waiting: external_exports.string().nullish(),
   /** With `waiting`: don't replace the reason if the agent is already waiting. */
-  keep_reason: external_exports.boolean().optional()
+  keep_reason: external_exports.boolean().optional(),
+  /** Display name, e.g. from Claude Code's /rename. */
+  session_name: external_exports.string().trim().min(1).max(120).optional()
 });
 var ProgressSchema = external_exports.object({ message: external_exports.string().min(1) });
 var CreateRequestSchema = external_exports.object({
@@ -4356,6 +4358,38 @@ function formatInbox(inbox, full, dashboardUrl) {
   return out.join("\n").trim();
 }
 
+// packages/hooks/src/title.ts
+import { closeSync, fstatSync, openSync, readSync } from "node:fs";
+var TAIL_BYTES = 256 * 1024;
+function readCustomTitle(transcriptPath, sessionId) {
+  if (!transcriptPath) return null;
+  let fd;
+  try {
+    fd = openSync(transcriptPath, "r");
+    const size = fstatSync(fd).size;
+    const len = Math.min(size, TAIL_BYTES);
+    const buf = Buffer.alloc(len);
+    readSync(fd, buf, 0, len, size - len);
+    const lines = buf.toString("utf8").split("\n");
+    for (let i = lines.length - 1; i >= 0; i--) {
+      const line = lines[i];
+      if (!line.includes('"custom-title"')) continue;
+      try {
+        const e = JSON.parse(line);
+        if (e.type === "custom-title" && typeof e.customTitle === "string" && e.customTitle.trim() && (!e.sessionId || e.sessionId === sessionId)) {
+          return e.customTitle.trim().slice(0, 120);
+        }
+      } catch {
+      }
+    }
+    return null;
+  } catch {
+    return null;
+  } finally {
+    if (fd !== void 0) closeSync(fd);
+  }
+}
+
 // packages/hooks/src/hook.ts
 var TIMEOUT_MS = Number(process.env.SPINE_HOOK_TIMEOUT_MS || 2e3);
 function git(cwd, args) {
@@ -4394,7 +4428,8 @@ async function main() {
         git_remote: remote,
         git_toplevel: toplevel,
         branch,
-        session_name: process.env.SPINE_AGENT_NAME || `${basename(toplevel || cwd)}${branch ? `@${branch}` : ""}`,
+        // A /rename (e.g. on a resumed session) beats SPINE_AGENT_NAME, which beats repo@branch.
+        session_name: readCustomTitle(input.transcript_path, input.session_id) || process.env.SPINE_AGENT_NAME || `${basename(toplevel || cwd)}${branch ? `@${branch}` : ""}`,
         kind: "claude-code"
       });
       const pid = findClaudePid();
@@ -4406,7 +4441,8 @@ async function main() {
     }
     case "prompt-submit": {
       clearWaitingFlag(input.session_id);
-      await spine.patchSelf({ waiting: null });
+      const title = readCustomTitle(input.transcript_path, input.session_id);
+      await spine.patchSelf({ waiting: null, ...title ? { session_name: title } : {} });
       const since = readCursor(input.session_id);
       const inbox = await spine.inbox(since);
       writeCursor(input.session_id, inbox.cursor);
@@ -4425,7 +4461,12 @@ async function main() {
       break;
     }
     case "stop": {
-      await spine.patchSelf({ waiting: "turn finished, awaiting your input", keep_reason: true });
+      const title = readCustomTitle(input.transcript_path, input.session_id);
+      await spine.patchSelf({
+        waiting: "turn finished, awaiting your input",
+        keep_reason: true,
+        ...title ? { session_name: title } : {}
+      });
       break;
     }
     case "session-end": {

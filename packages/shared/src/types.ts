@@ -26,6 +26,8 @@ export const PatchSelfSchema = z.object({
   waiting: z.string().nullish(),
   /** With `waiting`: don't replace the reason if the agent is already waiting. */
   keep_reason: z.boolean().optional(),
+  /** Display name, e.g. from Claude Code's /rename. */
+  session_name: z.string().trim().min(1).max(120).optional(),
 });
 
 export const ProgressSchema = z.object({ message: z.string().min(1) });

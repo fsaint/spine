@@ -63,6 +63,9 @@ export function createApp(store: Store, opts: AppOptions) {
 
   const baseUrl = (c: Context) => opts.publicUrl ?? new URL(c.req.url).origin;
   const pluginSha = opts.pluginZip ? createHash('sha256').update(opts.pluginZip).digest('hex') : null;
+  // Content-addressed name: Cloudflare caches .zip by default, so each build needs a URL it has never seen.
+  const pluginFile = pluginSha ? `spine-${pluginSha.slice(0, 16)}.zip` : null;
+  const NO_STORE = { 'cache-control': 'no-store' };
 
   app.get('/install', (c) => c.html(installHtml(baseUrl(c))));
   app.get('/install.txt', (c) => c.text(installPrompt(baseUrl(c))));
@@ -78,17 +81,20 @@ export function createApp(store: Store, opts: AppOptions) {
           name: 'spine',
           description: 'Connects Claude Code sessions to Spine: registration, siblings, progress, requests, artifacts, waiting-on-you.',
           // Pinned by hash, so Claude Code refuses a zip that changed under it.
-          source: { source: 'archive', url: `${baseUrl(c)}/plugin/spine.zip`, sha256: pluginSha },
+          source: { source: 'archive', url: `${baseUrl(c)}/plugin/${pluginFile}`, sha256: pluginSha },
         },
       ],
-    });
+    }, 200, NO_STORE);
   });
 
-  app.get('/plugin/spine.zip', (c) => {
-    if (!opts.pluginZip) throw new HttpError(404, 'plugin not bundled with this server');
+  // spine.zip stays for manual downloads; the marketplace uses the hashed name.
+  app.get('/plugin/:file', (c) => {
+    const file = c.req.param('file');
+    if (!opts.pluginZip || (file !== 'spine.zip' && file !== pluginFile)) throw new HttpError(404, 'no such plugin file');
     return c.body(new Uint8Array(opts.pluginZip), 200, {
       'content-type': 'application/zip',
       'content-disposition': 'attachment; filename="spine-plugin.zip"',
+      ...NO_STORE,
     });
   });
 

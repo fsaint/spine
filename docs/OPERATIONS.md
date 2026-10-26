@@ -73,7 +73,7 @@ proposed ──accept──▶ accepted ──▶ in_progress ──▶ done
 
 `~/.config/spine/config.json` holds `{"url": ..., "token": ...}`. The `SPINE_URL` and `SPINE_TOKEN` environment variables override it. Other settings:
 
-- `SPINE_AGENT_NAME` overrides the session's display name (default `<repo>@<branch>`).
+- **Agent names.** Rename a session with Claude Code's built-in `/rename <name>`, and Spine picks the new name up on the next prompt or when the turn ends. The hooks read the latest `custom-title` entry from the end of the session transcript. Without a rename, `SPINE_AGENT_NAME` sets the name, and the default is `<repo>@<branch>`.
 - `SPINE_DEBUG=1` makes hooks print errors to stderr.
 - `SPINE_HOOK_TIMEOUT_MS` sets the hook timeout (default 2000).
 
@@ -107,7 +107,7 @@ The script is idempotent. Run it after any server or plugin change. It:
 3. `npm test`, then `./deploy/deploy.sh`, then commit, including the rebuilt `plugin/dist/`.
 4. On each machine: `claude plugin marketplace update spine`, then `claude plugin update spine@spine`, then restart sessions.
 
-`marketplace.json` pins the zip by sha256, so a stale or tampered download is refused.
+`marketplace.json` pins the zip by sha256, so a stale or tampered download is refused. It points at `/plugin/spine-<hash>.zip`, a new URL for every build, because Cloudflare caches `.zip` files for hours and would otherwise serve the old zip under the new hash.
 
 ## Day-to-day commands
 

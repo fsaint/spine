@@ -236,7 +236,7 @@ function connect() {
   es.onerror = () => { $('live').textContent = 'reconnecting…'; $('live').classList.remove('on'); };
   es.onmessage = scheduleRefresh;
   for (const t of ['project.created', 'agent.registered', 'agent.updated', 'agent.ended', 'progress', 'request.created',
-    'request.updated', 'request.released', 'response.created', 'artifact.created', 'message.read']) es.addEventListener(t, scheduleRefresh);
+    'request.updated', 'request.released', 'response.created', 'artifact.created', 'message.read', 'agent.renamed']) es.addEventListener(t, scheduleRefresh);
 }
 refresh().then(connect);
 setInterval(() => state && render(), 30000);

@@ -458,7 +458,7 @@ const TYPES = {
   'agent.registered': ['ONLINE', 'g', '#39ff88'], 'agent.updated': ['UPDATE', 'c', '#00f0ff'], 'agent.ended': ['OFFLINE', 'd', '#5d7f95'],
   'progress': ['PROGRESS', 'c', '#00f0ff'], 'request.created': ['REQUEST', 'a', '#ffb000'], 'request.updated': ['STATUS', 'm', '#ff2bd6'],
   'request.released': ['RELEASED', 'r', '#ff3b5c'], 'response.created': ['RESPONSE', 'm', '#ff2bd6'], 'artifact.created': ['ARTIFACT', 'g', '#39ff88'],
-  'project.created': ['PROJECT', 'c', '#00f0ff'], 'message.read': ['READ', 'g', '#39ff88'],
+  'project.created': ['PROJECT', 'c', '#00f0ff'], 'message.read': ['READ', 'g', '#39ff88'], 'agent.renamed': ['RENAME', 'c', '#00f0ff'],
 };
 function describe(ev) {
   const p = ev.payload || {}, who = ev.agent_id ? agentName(ev.agent_id) : '';
@@ -476,6 +476,7 @@ function describe(ev) {
     case 'response.created': return who + ' replied';
     case 'artifact.created': return who + ' stored ' + (p.name || '');
     case 'project.created': return p.key || '';
+    case 'agent.renamed': return (p.from || '?') + ' is now ' + (p.to || '');
     case 'message.read': return who + ' read ' + ((p.ids || []).length) + ' ' + (p.kind || 'message') + ((p.ids || []).length === 1 ? '' : 's') + ' via ' + (p.via || '');
     default: return who;
   }

@@ -21,6 +21,7 @@ import {
   writeSessionFile,
 } from '@spine/shared';
 import { formatInbox } from './format.js';
+import { readCustomTitle } from './title.js';
 
 interface HookInput {
   session_id: string;
@@ -29,6 +30,7 @@ interface HookInput {
   source?: string;
   reason?: string;
   message?: string;
+  transcript_path?: string;
 }
 
 const TIMEOUT_MS = Number(process.env.SPINE_HOOK_TIMEOUT_MS || 2000);
@@ -75,7 +77,11 @@ async function main() {
         git_remote: remote,
         git_toplevel: toplevel,
         branch,
-        session_name: process.env.SPINE_AGENT_NAME || `${basename(toplevel || cwd)}${branch ? `@${branch}` : ''}`,
+        // A /rename (e.g. on a resumed session) beats SPINE_AGENT_NAME, which beats repo@branch.
+        session_name:
+          readCustomTitle(input.transcript_path, input.session_id) ||
+          process.env.SPINE_AGENT_NAME ||
+          `${basename(toplevel || cwd)}${branch ? `@${branch}` : ''}`,
         kind: 'claude-code',
       });
       const pid = findClaudePid();
@@ -88,7 +94,9 @@ async function main() {
 
     case 'prompt-submit': {
       clearWaitingFlag(input.session_id);
-      await spine.patchSelf({ waiting: null });
+      // /rename runs no hook of its own, so pick the new name up on the next prompt or turn end.
+      const title = readCustomTitle(input.transcript_path, input.session_id);
+      await spine.patchSelf({ waiting: null, ...(title ? { session_name: title } : {}) });
       const since = readCursor(input.session_id);
       const inbox = await spine.inbox(since);
       writeCursor(input.session_id, inbox.cursor);
@@ -112,7 +120,12 @@ async function main() {
 
     case 'stop': {
       // keep_reason: a specific reason from spine_wait_on_user beats the generic one.
-      await spine.patchSelf({ waiting: 'turn finished, awaiting your input', keep_reason: true });
+      const title = readCustomTitle(input.transcript_path, input.session_id);
+      await spine.patchSelf({
+        waiting: 'turn finished, awaiting your input',
+        keep_reason: true,
+        ...(title ? { session_name: title } : {}),
+      });
       break;
     }
 

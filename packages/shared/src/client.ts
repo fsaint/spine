@@ -84,7 +84,7 @@ export class SpineClient {
   end() {
     return this.call<{ ok: true; released: number }>('DELETE', '/agents/self');
   }
-  patchSelf(body: { current_task?: string | null; waiting?: string | null; keep_reason?: boolean }) {
+  patchSelf(body: { current_task?: string | null; waiting?: string | null; keep_reason?: boolean; session_name?: string }) {
     return this.call<{ agent: AgentView }>('PATCH', '/agents/self', body);
   }
   me() {

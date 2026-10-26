@@ -21579,7 +21579,9 @@ var PatchSelfSchema = external_exports.object({
   /** A string marks the agent waiting on the user; null clears it. */
   waiting: external_exports.string().nullish(),
   /** With `waiting`: don't replace the reason if the agent is already waiting. */
-  keep_reason: external_exports.boolean().optional()
+  keep_reason: external_exports.boolean().optional(),
+  /** Display name, e.g. from Claude Code's /rename. */
+  session_name: external_exports.string().trim().min(1).max(120).optional()
 });
 var ProgressSchema2 = external_exports.object({ message: external_exports.string().min(1) });
 var CreateRequestSchema = external_exports.object({

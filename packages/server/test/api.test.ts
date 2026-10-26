@@ -109,8 +109,14 @@ describe('plugin distribution', () => {
   it('serves the marketplace, zip and install prompt without a token', async () => {
     const m = await (await app.request('/plugin/marketplace.json')).json();
     expect(m.plugins[0].name).toBe('spine');
-    expect(m.plugins[0].source).toMatchObject({ source: 'archive', url: 'https://spine.example/plugin/spine.zip' });
+    expect(m.plugins[0].source).toMatchObject({ source: 'archive' });
     expect(m.plugins[0].source.sha256).toMatch(/^[0-9a-f]{64}$/);
+    // hashed URL, so a CDN never serves a stale zip under a new hash
+    expect(m.plugins[0].source.url).toBe(`https://spine.example/plugin/spine-${m.plugins[0].source.sha256.slice(0, 16)}.zip`);
+    const hashed = await app.request(new URL(m.plugins[0].source.url).pathname);
+    expect(hashed.status).toBe(200);
+    expect(hashed.headers.get('cache-control')).toBe('no-store');
+    expect((await app.request('/plugin/spine-0000000000000000.zip')).status).toBe(404);
 
     const zip = await app.request('/plugin/spine.zip');
     expect(zip.status).toBe(200);
@@ -174,6 +180,18 @@ describe('registration and projects', () => {
     const delta = await a.inbox(cursor);
     expect(delta.sibling_events.map((e) => e.type)).toEqual(['agent.registered', 'agent.ended']);
     expect(delta.siblings).toEqual([]);
+  });
+});
+
+describe('rename', () => {
+  it('updates the name from /rename and emits agent.renamed once', async () => {
+    const a = await agent('a1', { name: 'spine@main' });
+    await a.patchSelf({ waiting: null, session_name: 'HUD work' });
+    await a.patchSelf({ waiting: null, session_name: 'HUD work' });
+    expect((await a.me()).agent.session_name).toBe('HUD work');
+    const evs = store.db.prepare(`SELECT payload FROM events WHERE type = 'agent.renamed'`).all() as { payload: string }[];
+    expect(evs.map((e) => JSON.parse(e.payload))).toEqual([{ from: 'spine@main', to: 'HUD work' }]);
+    await expect(a.patchSelf({ session_name: '   ' })).rejects.toMatchObject({ status: 400 });
   });
 });
 

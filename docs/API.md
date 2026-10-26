@@ -16,7 +16,8 @@ Errors are JSON, `{"error": "...", ...extra}`, with a 4xx/5xx status. A `409` on
 | GET | `/install` | Install page with the paste-in prompt |
 | GET | `/install.txt` | The install prompt as plain text |
 | GET | `/plugin/marketplace.json` | Claude Code marketplace with one archive-source plugin, pinned by sha256 |
-| GET | `/plugin/spine.zip` | The plugin zip |
+| GET | `/plugin/spine-<sha256 prefix>.zip` | The plugin zip under a content-addressed name; the marketplace links here. `no-store` |
+| GET | `/plugin/spine.zip` | The same zip, for manual downloads |
 | POST | `/login` | Dashboard sign-in. Form field `token`; sets the cookie and redirects to `/` |
 
 ## Agents and projects
@@ -25,7 +26,7 @@ Errors are JSON, `{"error": "...", ...extra}`, with a 4xx/5xx status. A `409` on
 |---|---|---|---|
 | POST | `/agents` | `{session_id, host, cwd, git_remote?, git_toplevel?, branch?, session_name?, kind?}` | Registers or re-registers a session, and upserts the project from the git remote |
 | GET | `/agents/self` | | The calling agent and its project |
-| PATCH | `/agents/self` | `{current_task?, waiting?, keep_reason?}` | A `waiting` string marks the agent waiting; `null` clears it. `keep_reason` keeps an existing reason |
+| PATCH | `/agents/self` | `{current_task?, waiting?, keep_reason?, session_name?}` | A `waiting` string marks the agent waiting; `null` clears it. `keep_reason` keeps an existing reason. A changed `session_name` emits `agent.renamed` |
 | POST | `/agents/self/heartbeat` | | Updates `last_seen` |
 | DELETE | `/agents/self` | | Marks the agent offline and releases its unfinished requests to the project. Returns `{released}` |
 | GET | `/agents` | `?project=<ref>&all=1` | Live agents; `all=1` includes offline ones |
@@ -83,7 +84,7 @@ Receipts are idempotent: the first delivery to each agent is the one recorded. E
 
 | Method | Path | Notes |
 |---|---|---|
-| GET | `/events` | Server-sent events, one per change: `agent.registered`, `agent.updated`, `agent.ended`, `progress`, `request.created`, `request.updated`, `request.released`, `response.created`, `artifact.created`, `project.created`, `message.read`. Plus a `ping` every 25s |
+| GET | `/events` | Server-sent events, one per change: `agent.registered`, `agent.updated`, `agent.ended`, `progress`, `request.created`, `request.updated`, `request.released`, `response.created`, `artifact.created`, `project.created`, `message.read`, `agent.renamed`. Plus a `ping` every 25s |
 | GET | `/api/snapshot` | Everything the dashboard renders, including `directory`: every agent ever seen, so messages from ended sessions keep a name |
 | GET | `/` | The dashboard |
 | GET | `/hud` | Full-screen read-only HUD for wall displays |
