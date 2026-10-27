@@ -50,6 +50,11 @@ export const HUD_CSS = /* css */ `
   .body { padding: 8px 12px; overflow: hidden; flex: 1; min-height: 0;
     -webkit-mask-image: linear-gradient(to bottom, #000 82%, transparent); mask-image: linear-gradient(to bottom, #000 82%, transparent); }
   .panel.flash { animation: flash 0.7s ease-out; }
+  /* vertical ticker: lists taller than their panel roll in a seamless loop */
+  .body.rolling { -webkit-mask-image: linear-gradient(to bottom, transparent, #000 10%, #000 88%, transparent);
+    mask-image: linear-gradient(to bottom, transparent, #000 10%, #000 88%, transparent); }
+  .roll { will-change: transform; }
+  .roll-gap { height: 18px; border-top: 1px dashed var(--line); margin-top: 6px; }
   @keyframes flash { 0% { border-color: #fff; box-shadow: 0 0 24px rgba(0, 240, 255, 0.6) inset; } 100% { border-color: var(--line); box-shadow: none; } }
   .empty { color: var(--dim); letter-spacing: 0.12em; padding: 8px 0; }
   .empty::before { content: '// '; color: var(--faint); }
@@ -105,6 +110,10 @@ export const HUD_CSS = /* css */ `
     margin-bottom: 6px; background: linear-gradient(90deg, rgba(255, 176, 0, 0.10), transparent 70%); }
   .w .n { font-weight: 600; color: #fff; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .w .t { font: 700 15px var(--display); color: var(--amber); text-shadow: 0 0 8px rgba(255, 176, 0, 0.6); font-variant-numeric: tabular-nums; }
+  .w.stale { border-left-color: var(--red); background: linear-gradient(90deg, rgba(255, 59, 92, 0.16), transparent 70%); }
+  .w.stale .t { color: var(--red); text-shadow: 0 0 8px rgba(255, 59, 92, 0.7); }
+  .w .x { display: none; grid-column: 1 / -1; font: 700 10px var(--mono); letter-spacing: 0.12em; color: var(--red); }
+  .w.stale .x { display: block; }
   .w .r { grid-column: 1 / -1; color: var(--dim); overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 
   /* ---------- roster ---------- */
@@ -113,6 +122,7 @@ export const HUD_CSS = /* css */ `
   .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--dim); }
   .dot.online { background: var(--green); box-shadow: 0 0 8px var(--green); }
   .dot.waiting { background: var(--amber); box-shadow: 0 0 10px var(--amber); animation: blink 1s infinite; }
+  .dot.stale { background: var(--red); box-shadow: 0 0 10px var(--red); }
   .a .n { color: #fff; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .a .n small { color: var(--dim); font-size: 10px; margin-left: 6px; }
   .a .s { color: var(--dim); font-size: 10px; }
@@ -174,6 +184,7 @@ export const HUD_CSS = /* css */ `
 
   @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after { animation: none !important; transition: none !important; }
+    .body.rolling { overflow-y: auto; }
   }
 `;
 
@@ -253,6 +264,24 @@ const elapsed = (iso) => {
   const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
   return (h ? h + ':' + pad(m) : m) + ':' + pad(s % 60);
 };
+// Waiting counts against work hours only: Mon-Fri 09:15-14:45, local time.
+// Past STALE_MS of that, the session should be closed or worked.
+const WORK_START = 9 * 60 + 15, WORK_END = 14 * 60 + 45, STALE_MS = 2 * 3600 * 1000;
+function workMs(iso, now) {
+  const from = new Date(iso).getTime(), to = now || Date.now();
+  if (!(from < to)) return 0;
+  let total = 0;
+  const day = new Date(from); day.setHours(0, 0, 0, 0);
+  for (; day.getTime() < to; day.setDate(day.getDate() + 1)) {
+    const dow = day.getDay();
+    if (dow === 0 || dow === 6) continue;
+    const a = new Date(day); a.setHours(0, WORK_START, 0, 0);
+    const b = new Date(day); b.setHours(0, WORK_END, 0, 0);
+    total += Math.max(0, Math.min(to, b.getTime()) - Math.max(from, a.getTime()));
+  }
+  return total;
+}
+const isStale = (a) => a.status === 'waiting' && !!a.waiting_since && workMs(a.waiting_since) >= STALE_MS;
 const OPEN = ['proposed', 'accepted', 'in_progress'];
 let state = null;
 let positions = new Map();
@@ -406,6 +435,46 @@ function pulse(pid, color) {
   setTimeout(() => g.remove(), 1500);
 }
 
+// ---------- ticker ----------
+// A list taller than its panel is rendered twice and scrolled upward forever;
+// the offset survives re-renders so live updates don't jump it back to the top.
+const ROLL_PX_PER_SEC = 16;
+const rolls = {};
+const still = matchMedia('(prefers-reduced-motion: reduce)');
+function roll(id, html) {
+  const el = $(id);
+  const r = rolls[id] || (rolls[id] = { el, off: 0, cycle: 0, hover: false });
+  if (!r.bound) {
+    r.bound = true;
+    el.addEventListener('mouseenter', () => { r.hover = true; });
+    el.addEventListener('mouseleave', () => { r.hover = false; });
+  }
+  el.innerHTML = '<div class="roll">' + html + '</div>';
+  const inner = el.firstChild;
+  const fits = inner.offsetHeight <= el.clientHeight;
+  el.classList.toggle('rolling', !fits);
+  if (fits || still.matches) { r.cycle = 0; r.off = 0; return; }
+  inner.innerHTML = html + '<div class="roll-gap"></div>';
+  r.cycle = inner.offsetHeight;
+  inner.innerHTML += html;
+  r.off = r.off % r.cycle;
+  inner.style.transform = 'translateY(' + (-r.off) + 'px)';
+}
+let rollLast = 0;
+function rollStep(t) {
+  const dt = rollLast ? Math.min(t - rollLast, 100) / 1000 : 0;
+  rollLast = t;
+  for (const id in rolls) {
+    const r = rolls[id];
+    if (!r.cycle || r.hover) continue;
+    r.off = (r.off + ROLL_PX_PER_SEC * dt) % r.cycle;
+    if (r.el.firstChild) r.el.firstChild.style.transform = 'translateY(' + (-r.off) + 'px)';
+  }
+  requestAnimationFrame(rollStep);
+}
+requestAnimationFrame(rollStep);
+addEventListener('resize', () => state && render());
+
 // ---------- panels ----------
 function render() {
   const live = state.agents.filter((a) => a.status !== 'offline');
@@ -435,19 +504,21 @@ function render() {
   $('evt').textContent = state.cursor;
 
   $('wait').classList.toggle('hot', waiting.length > 0);
-  $('wait-tag').textContent = waiting.length ? waiting.length + ' BLOCKED' : 'ALL CLEAR';
-  $('wait-list').innerHTML = waiting.length ? waiting.map((a) =>
-    '<div class="w"><span class="n">' + esc(a.session_name || a.id.slice(0, 8)) + '</span><span class="t" data-since="' + esc(a.waiting_since) + '">' + (a.waiting_since ? elapsed(a.waiting_since) : '') + '</span>' +
+  const stale = waiting.filter(isStale).length;
+  $('wait-tag').textContent = waiting.length ? waiting.length + ' BLOCKED' + (stale ? ' · ' + stale + ' STALE' : '') : 'ALL CLEAR';
+  roll('wait-list', waiting.length ? waiting.map((a) =>
+    '<div class="w' + (isStale(a) ? ' stale' : '') + '"><span class="n">' + esc(a.session_name || a.id.slice(0, 8)) + '</span><span class="t" data-since="' + esc(a.waiting_since) + '">' + (a.waiting_since ? elapsed(a.waiting_since) : '') + '</span>' +
+    '<span class="x">OVER 2H OF WORK TIME · CLOSE IT OR WORK IT</span>' +
     '<span class="r">' + esc(a.project_name) + ' · ' + esc(a.waiting_reason || 'awaiting input') + '</span></div>').join('')
-    : '<div class="empty">NO AGENT IS BLOCKED ON YOU</div>';
+    : '<div class="empty">NO AGENT IS BLOCKED ON YOU</div>');
 
   const order = { waiting: 0, online: 1, idle: 2, offline: 3 };
   const roster = live.slice().sort((a, b) => (order[a.status] - order[b.status]) || a.project_name.localeCompare(b.project_name));
   $('roster-tag').textContent = roster.length + ' SESSIONS' + (state.hidden ? ' · ' + state.hidden + ' HEADLESS HIDDEN' : '');
-  $('roster-list').innerHTML = roster.length ? roster.map((a) =>
-    '<div class="a"><span class="dot ' + a.status + '"></span><span class="n">' + esc(a.session_name || a.id.slice(0, 8)) + '<small>' + esc(a.host) + '</small></span><span class="s">' + ago(a.last_seen) + '</span>' +
+  roll('roster-list', roster.length ? roster.map((a) =>
+    '<div class="a"><span class="dot ' + a.status + (isStale(a) ? ' stale' : '') + '"></span><span class="n">' + esc(a.session_name || a.id.slice(0, 8)) + '<small>' + esc(a.host) + '</small></span><span class="s">' + ago(a.last_seen) + '</span>' +
     '<span class="task">' + esc(a.current_task || a.last_progress || a.project_key) + '</span></div>').join('')
-    : '<div class="empty">NO LIVE SESSIONS</div>';
+    : '<div class="empty">NO LIVE SESSIONS</div>');
 
   const lanes = [['proposed', 'PROPOSED'], ['accepted', 'ACCEPTED'], ['in_progress', 'IN PROGRESS'], ['done', 'DONE 24H']];
   $('lanes').innerHTML = lanes.map(([k, label]) => {
