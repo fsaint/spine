@@ -24,6 +24,7 @@ import {
 import { formatInbox } from './format.js';
 import { readCustomTitle } from './title.js';
 import { summarizeTurn } from './summary.js';
+import { detectTerminal } from './terminal.js';
 
 interface HookInput {
   session_id: string;
@@ -76,6 +77,8 @@ async function main() {
         git(cwd, ['remote', 'get-url', 'origin']) ?? (firstRemote ? git(cwd, ['remote', 'get-url', firstRemote]) : null);
       const branch = git(cwd, ['branch', '--show-current']);
       const host = hostname().replace(/\.local$/, '');
+      const pid = findClaudePid();
+      const headless = isHeadless();
       await spine.register({
         session_id: input.session_id,
         host,
@@ -88,9 +91,9 @@ async function main() {
           readCustomTitle(input.transcript_path, input.session_id) ||
           process.env.SPINE_AGENT_NAME ||
           `${basename(toplevel || cwd)}${branch ? `@${branch}` : ''}`,
-        kind: isHeadless() ? 'claude-code-headless' : 'claude-code',
+        kind: headless ? 'claude-code-headless' : 'claude-code',
+        terminal: headless ? null : detectTerminal(pid),
       });
-      const pid = findClaudePid();
       if (pid) writeSessionFile(pid, input.session_id);
       const inbox = await spine.inbox();
       writeCursor(input.session_id, inbox.cursor);
@@ -131,11 +134,14 @@ async function main() {
     case 'stop': {
       if (isHeadless()) break; // an unattended run never waits on Felipe
       // keep_reason: a specific reason from spine_wait_on_user beats the generic one.
+      // Tabs get moved and closed, so re-check where this session sits at every turn end.
       const title = readCustomTitle(input.transcript_path, input.session_id);
+      const terminal = detectTerminal(findClaudePid());
       await spine.patchSelf({
         waiting: summarizeTurn(input.last_assistant_message) ?? 'turn finished, awaiting your input',
         keep_reason: true,
         ...(title ? { session_name: title } : {}),
+        ...(terminal ? { terminal } : {}),
       });
       break;
     }

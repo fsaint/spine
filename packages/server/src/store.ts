@@ -18,6 +18,7 @@ import {
   type SpineEvent,
   type SpineRequest,
   type SpineResponse,
+  type Terminal,
   type Todo,
   type TodoStatus,
   type TodoView,
@@ -108,30 +109,34 @@ export class Store {
       const key = projectKey(input);
       const project = this.upsertProject(key, input.git_remote ?? null);
       const t = now();
+      const term = input.terminal ?? null;
       const existing = this.db.prepare('SELECT id FROM agents WHERE id = ?').get(input.session_id);
       if (existing) {
         // Resume / reconnect of the same session.
         this.db
           .prepare(
             `UPDATE agents SET project_id=?, host=?, cwd=?, git_toplevel=?, branch=?, session_name=?, kind=?,
+               terminal_app=?, terminal_tab=?, terminal_url=?,
                status='online', waiting_reason=NULL, waiting_since=NULL, ended_at=NULL, last_seen=? WHERE id=?`,
           )
           .run(project.id, input.host, input.cwd, input.git_toplevel ?? null, input.branch ?? null,
-            input.session_name ?? null, input.kind, t, input.session_id);
+            input.session_name ?? null, input.kind, term?.app ?? null, term?.tab ?? null, term?.url ?? null, t, input.session_id);
       } else {
         this.db
           .prepare(
-            `INSERT INTO agents (id, project_id, host, cwd, git_toplevel, branch, session_name, kind, status, started_at, last_seen)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'online', ?, ?)`,
+            `INSERT INTO agents (id, project_id, host, cwd, git_toplevel, branch, session_name, kind,
+               terminal_app, terminal_tab, terminal_url, status, started_at, last_seen)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'online', ?, ?)`,
           )
           .run(input.session_id, project.id, input.host, input.cwd, input.git_toplevel ?? null, input.branch ?? null,
-            input.session_name ?? null, input.kind, t, t);
+            input.session_name ?? null, input.kind, term?.app ?? null, term?.tab ?? null, term?.url ?? null, t, t);
       }
       this.emit('agent.registered', project.id, input.session_id, {
         cwd: input.cwd,
         branch: input.branch ?? null,
         host: input.host,
         kind: input.kind,
+        terminal: term,
       });
       return { agent: this.agentView(input.session_id)!, project };
     })();
@@ -160,7 +165,13 @@ export class Store {
 
   patchSelf(
     agentId: string,
-    patch: { current_task?: string | null; waiting?: string | null; keep_reason?: boolean; session_name?: string },
+    patch: {
+      current_task?: string | null;
+      waiting?: string | null;
+      keep_reason?: boolean;
+      session_name?: string;
+      terminal?: Terminal;
+    },
   ): AgentView {
     const a = this.requireAgent(agentId);
     this.db.transaction(() => {
@@ -171,6 +182,13 @@ export class Store {
       if (patch.session_name !== undefined && patch.session_name !== a.session_name) {
         this.db.prepare('UPDATE agents SET session_name = ? WHERE id = ?').run(patch.session_name, agentId);
         this.emit('agent.renamed', a.project_id, agentId, { from: a.session_name, to: patch.session_name });
+      }
+      const term = patch.terminal;
+      if (term && (term.app !== a.terminal_app || (term.tab ?? null) !== a.terminal_tab || (term.url ?? null) !== a.terminal_url)) {
+        this.db
+          .prepare('UPDATE agents SET terminal_app = ?, terminal_tab = ?, terminal_url = ? WHERE id = ?')
+          .run(term.app, term.tab ?? null, term.url ?? null, agentId);
+        this.emit('agent.moved', a.project_id, agentId, { app: term.app, tab: term.tab ?? null });
       }
       if (patch.waiting !== undefined) {
         if (patch.waiting) {
@@ -189,7 +207,7 @@ export class Store {
         }
       }
       this.db.prepare('UPDATE agents SET last_seen = ?, ended_at = NULL WHERE id = ?').run(t, agentId);
-      const { session_name: _name, ...rest } = patch;
+      const { session_name: _name, terminal: _term, ...rest } = patch;
       if (Object.keys(rest).length) this.emit('agent.updated', a.project_id, agentId, rest as Record<string, unknown>);
     })();
     return this.agentView(agentId)!;
@@ -710,9 +728,9 @@ export class Store {
         }
       ).n,
       // Every agent ever seen, so messages from ended sessions still show a name.
-      directory: this.db.prepare('SELECT id, session_name, project_id, host, status, kind FROM agents').all() as Pick<
+      directory: this.db.prepare('SELECT id, session_name, project_id, host, status, kind, terminal_app, terminal_tab FROM agents').all() as Pick<
         Agent,
-        'id' | 'session_name' | 'project_id' | 'host' | 'status' | 'kind'
+        'id' | 'session_name' | 'project_id' | 'host' | 'status' | 'kind' | 'terminal_app' | 'terminal_tab'
       >[],
     };
   }

@@ -156,6 +156,8 @@ function render() {
         '<span class="name">' + esc(a.session_name || a.id.slice(0, 8)) + '</span>' +
         (/-headless$/.test(a.kind) ? '<span class="pill" style="color:var(--idle)">headless</span>' : '') +
         (a.branch ? '<span class="mono muted">' + esc(a.branch) + '</span>' : '') +
+        (a.terminal_app ? (a.terminal_url && a.terminal_url.indexOf('warp://') === 0 ? '<a class="pill" href="' + esc(a.terminal_url) + '" title="Focus this tab in Warp">' : '<span class="pill">') +
+          esc(a.terminal_app + (a.terminal_tab ? ' · ' + a.terminal_tab : '')) + (a.terminal_url && a.terminal_url.indexOf('warp://') === 0 ? '</a>' : '</span>') : '') +
         '<span class="muted">' + esc(a.current_task || a.last_progress || '') + '</span>' +
         '<span class="muted">' + ago(a.last_seen) + '</span></div>').join('') + '</div>';
   }).join('') : '<div class="empty">No live agents.</div>';

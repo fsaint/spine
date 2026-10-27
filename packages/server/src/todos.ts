@@ -99,6 +99,7 @@ ${HUD_CSS}
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const pad = (n) => String(n).padStart(2, '0');
+const digits = (s) => String(s).replace(/[0-9]/g, (d) => '<span class="dg">' + d + '</span>');
 const hms = (d) => pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds());
 const ago = (iso) => {
   if (!iso) return '';
@@ -258,8 +259,8 @@ function connect() {
   });
 }
 
-setInterval(() => { $('clock').textContent = hms(new Date()); }, 1000);
-$('clock').textContent = hms(new Date());
+setInterval(() => { $('clock').innerHTML = digits(hms(new Date())); }, 1000);
+$('clock').innerHTML = digits(hms(new Date()));
 refresh().then(connect);
 setInterval(render, 60000);
 </script>

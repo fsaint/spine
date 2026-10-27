@@ -21564,6 +21564,12 @@ import { basename, extname, resolve } from "node:path";
 
 // packages/shared/src/types.ts
 var REQUEST_STATUSES = ["proposed", "accepted", "declined", "in_progress", "done", "cancelled"];
+var TerminalSchema = external_exports.object({
+  app: external_exports.string().trim().min(1).max(40),
+  tab: external_exports.string().trim().max(60).nullish(),
+  /** Only deep links into a terminal app; the HUD renders this as a link. */
+  url: external_exports.string().max(200).regex(/^warp:\/\/[\w./-]+$/).nullish()
+});
 var RegisterAgentSchema = external_exports.object({
   session_id: external_exports.string().min(1),
   host: external_exports.string().min(1),
@@ -21573,7 +21579,8 @@ var RegisterAgentSchema = external_exports.object({
   branch: external_exports.string().nullish(),
   session_name: external_exports.string().nullish(),
   /** 'claude-code', or 'claude-code-headless' for unattended runs (claude -p). */
-  kind: external_exports.string().default("claude-code")
+  kind: external_exports.string().default("claude-code"),
+  terminal: TerminalSchema.nullish()
 });
 var PatchSelfSchema = external_exports.object({
   current_task: external_exports.string().nullish(),
@@ -21582,7 +21589,8 @@ var PatchSelfSchema = external_exports.object({
   /** With `waiting`: don't replace the reason if the agent is already waiting. */
   keep_reason: external_exports.boolean().optional(),
   /** Display name, e.g. from Claude Code's /rename. */
-  session_name: external_exports.string().trim().min(1).max(120).optional()
+  session_name: external_exports.string().trim().min(1).max(120).optional(),
+  terminal: TerminalSchema.optional()
 });
 var ProgressSchema2 = external_exports.object({ message: external_exports.string().min(1) });
 var CreateRequestSchema = external_exports.object({

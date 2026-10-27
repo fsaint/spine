@@ -81,6 +81,8 @@ export const HUD_CSS = /* css */ `
     box-shadow: 0 0 8px var(--green); margin-right: 7px; animation: blink 1.4s infinite; }
   .link.off { color: var(--amber); border-color: rgba(255, 176, 0, 0.5); }
   .ro { color: var(--mag); border-color: rgba(255, 43, 214, 0.45); }
+  /* Orbitron has no tabular figures: each digit gets its own fixed-width cell so times don't jitter */
+  .dg { display: inline-block; width: 0.8em; text-align: center; }
   .clock { font: 700 22px/1 var(--display); letter-spacing: 0.12em; color: var(--cyan); text-shadow: 0 0 10px rgba(0, 240, 255, 0.6); }
   @keyframes blink { 50% { opacity: 0.25; } }
 
@@ -108,6 +110,8 @@ export const HUD_CSS = /* css */ `
   .wait.hot h2::before { background: var(--amber); box-shadow: 0 0 8px var(--amber); animation: blink 0.8s infinite; }
   .w { display: grid; grid-template-columns: 1fr auto; gap: 2px 10px; padding: 7px 0 7px 10px; border-left: 2px solid var(--amber);
     margin-bottom: 6px; background: linear-gradient(90deg, rgba(255, 176, 0, 0.10), transparent 70%); }
+  .loc { color: var(--cyan); font-size: 10px; font-weight: 400; letter-spacing: 0.08em; margin-left: 8px; text-decoration: none; opacity: 0.85; }
+  a.loc:hover { text-decoration: underline; opacity: 1; }
   .w .n { font-weight: 600; color: #fff; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .w .t { font: 700 15px var(--display); color: var(--amber); text-shadow: 0 0 8px rgba(255, 176, 0, 0.6); font-variant-numeric: tabular-nums; }
   .w.stale { border-left-color: var(--red); background: linear-gradient(90deg, rgba(255, 59, 92, 0.16), transparent 70%); }
@@ -238,7 +242,7 @@ ${HUD_CSS}</style>
       <g id="graph"></g>
       <g id="fx"></g>
     </svg>
-    <div class="legend"><span><i style="background:#39ff88"></i>ONLINE</span><span><i style="background:#ffb000"></i>WAITING · PROPOSED</span><span><i style="background:#ff2bd6"></i>CLAIMED REQUEST</span></div>
+    <div class="legend"><span><i style="background:#39ff88"></i>ONLINE</span><span><i style="background:#ffb000"></i>WAITING · PROPOSED</span><span><i style="background:#ff3b5c"></i>WAITING 2H+</span><span><i style="background:#ff2bd6"></i>CLAIMED REQUEST</span></div>
   </section>
 
   <section class="panel msgs" id="msgs"><h2>MESSAGE TRAFFIC <span class="tag" id="msgs-tag"></span></h2><div class="body" id="msgs-list"></div></section>
@@ -259,6 +263,7 @@ const ago = (iso) => {
   if (s < 86400) return Math.floor(s / 3600) + 'h';
   return Math.floor(s / 86400) + 'd';
 };
+const digits = (s) => String(s).replace(/[0-9]/g, (d) => '<span class="dg">' + d + '</span>');
 const elapsed = (iso) => {
   const s = Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 1000));
   const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
@@ -283,6 +288,14 @@ function workMs(iso, now) {
 }
 const isStale = (a) => a.status === 'waiting' && !!a.waiting_since && workMs(a.waiting_since) >= STALE_MS;
 const OPEN = ['proposed', 'accepted', 'in_progress'];
+// Terminal app and tab, e.g. WARP · TAB 4. Warp's link focuses the tab, on the Mac it runs on.
+function loc(a) {
+  if (!a.terminal_app) return '';
+  const label = esc((a.terminal_app + (a.terminal_tab ? ' · ' + a.terminal_tab : '')).toUpperCase());
+  return a.terminal_url && a.terminal_url.indexOf('warp://') === 0
+    ? '<a class="loc" href="' + esc(a.terminal_url) + '" title="Focus this tab in Warp">' + label + '</a>'
+    : '<span class="loc">' + label + '</span>';
+}
 let state = null;
 let positions = new Map();
 
@@ -334,6 +347,7 @@ function kpi(id, value, max) {
 
 // ---------- constellation ----------
 const C = 300;
+const SWEEP_S = 9; // one radar turn; labels light up when the beam crosses them
 function drawFrame() {
   let s = '<circle cx="300" cy="300" r="282" fill="none" stroke="#00f0ff" stroke-opacity="0.10"/>' +
     '<circle cx="300" cy="300" r="200" fill="none" stroke="#00f0ff" stroke-opacity="0.16" stroke-dasharray="1 5"/>' +
@@ -344,7 +358,7 @@ function drawFrame() {
   }
   // radar sweep
   s += '<g><path d="M300 300 L582 300 A282 282 0 0 0 541 154 Z" fill="url(#g-sweep)"/>' +
-    '<animateTransform attributeName="transform" type="rotate" from="0 300 300" to="360 300 300" dur="9s" repeatCount="indefinite"/></g>';
+    '<animateTransform attributeName="transform" type="rotate" from="0 300 300" to="360 300 300" dur="' + SWEEP_S + 's" repeatCount="indefinite"/></g>';
   // core
   s += '<circle cx="300" cy="300" r="70" fill="url(#g-core)"/>' +
     '<g><circle cx="300" cy="300" r="44" fill="none" stroke="#00f0ff" stroke-width="1.5" stroke-dasharray="18 10" filter="url(#glow)"/>' +
@@ -356,7 +370,20 @@ function drawFrame() {
   $('frame').innerHTML = s;
 }
 
+// On the desktop grid the panel is wider than tall: widen the viewBox to fill it, so
+// side nodes have room for session names. Returns the half-width in SVG units.
+const wide = matchMedia('(min-width: 1100px)');
+function skyBox() {
+  const svg = $('sky'), w = svg.clientWidth, h = svg.clientHeight;
+  const W = wide.matches && w && h ? Math.max(600, Math.min(1400, (600 * w) / h)) : 600;
+  svg.setAttribute('viewBox', (C - W / 2) + ' 0 ' + W + ' 600');
+  return W / 2;
+}
+const RED = '#ff3b5c', AMBER = '#ffb000';
+const dotColor = (a) => isStale(a) ? RED : a.status === 'waiting' ? AMBER : a.status === 'online' ? '#39ff88' : '#5d7f95';
+
 function drawGraph() {
+  const hw = skyBox();
   const open = state.requests.filter((r) => OPEN.includes(r.status));
   const agentsBy = new Map();
   for (const a of state.agents) {
@@ -399,10 +426,11 @@ function drawGraph() {
   // project nodes with orbiting agents
   for (const [pid, p] of positions) {
     const agents = agentsBy.get(pid) || [];
-    const waiting = agents.some((a) => a.status === 'waiting');
-    const col = waiting ? '#ffb000' : agents.length ? '#00f0ff' : '#5d7f95';
+    const waiting = agents.some((a) => a.status === 'waiting'), stale = agents.some(isStale);
+    const hot = stale ? RED : AMBER;
+    const col = waiting ? hot : agents.length ? '#00f0ff' : '#5d7f95';
     s += '<g transform="translate(' + p.x + ' ' + p.y + ')">';
-    if (waiting) s += '<circle r="16" fill="none" stroke="#ffb000"><animate attributeName="r" values="16;34" dur="1.6s" repeatCount="indefinite"/><animate attributeName="opacity" values="0.9;0" dur="1.6s" repeatCount="indefinite"/></circle>';
+    if (waiting) s += '<circle r="16" fill="none" stroke="' + hot + '"><animate attributeName="r" values="16;34" dur="1.6s" repeatCount="indefinite"/><animate attributeName="opacity" values="0.9;0" dur="1.6s" repeatCount="indefinite"/></circle>';
     s += '<circle r="30" fill="none" stroke="' + col + '" stroke-opacity="0.25" stroke-dasharray="2 4"/>';
     s += '<rect x="-9" y="-9" width="18" height="18" transform="rotate(45)" fill="rgba(0,10,20,0.9)" stroke="' + col + '" stroke-width="1.5" filter="url(#glow)"/>';
     s += '<text y="3.5" text-anchor="middle" font-size="9" font-weight="600" fill="' + col + '">' + agents.length + '</text>';
@@ -411,9 +439,32 @@ function drawGraph() {
       const dur = 24 + (pid.length % 5) * 4, ph = ((Date.now() / 1000) % dur) / dur * 360;
       s += '<g><animateTransform attributeName="transform" type="rotate" from="' + ph + '" to="' + (ph + 360) + '" dur="' + dur + 's" repeatCount="indefinite"/>';
       agents.forEach((a, j) => {
-        const t = (j / agents.length) * Math.PI * 2, ac = a.status === 'waiting' ? '#ffb000' : a.status === 'online' ? '#39ff88' : '#5d7f95';
+        const t = (j / agents.length) * Math.PI * 2, ac = dotColor(a);
         s += '<circle cx="' + (Math.cos(t) * 30) + '" cy="' + (Math.sin(t) * 30) + '" r="' + (a.status === 'waiting' ? 4.5 : 3.5) + '" fill="' + ac + '" filter="url(#glow)"><title>' + esc((a.session_name || a.id.slice(0, 8)) + ' · ' + a.status) + '</title></circle>';
       });
+      s += '</g>';
+    }
+    // Session names beside nodes left or right of center, when the panel leaves room.
+    const side = n === 1 ? 1 : p.x > C + 40 ? 1 : p.x < C - 40 ? -1 : 0;
+    const room = side > 0 ? C + hw - 8 - (p.x + 48) : side < 0 ? p.x - 48 - (C - hw + 8) : 0;
+    const fit = Math.floor(room / 7.4);
+    if (side && fit >= 8 && agents.length) {
+      const rank = (a) => isStale(a) ? 0 : a.status === 'waiting' ? 1 : a.status === 'online' ? 2 : 3;
+      const list = agents.slice().sort((x, y) => rank(x) - rank(y));
+      const shown = list.slice(0, list.length > 6 ? 5 : 6), more = list.length - shown.length;
+      const lines = shown.length + (more ? 1 : 0), y0 = -((lines - 1) * 16) / 2;
+      // Like a radar blip: the beam's leading edge sits at angle 0 at t=0 and turns clockwise, so it
+      // crosses this node at (angle / 360) of a turn. SMIL begin times share the sweep's clock.
+      const deg = ((Math.atan2(p.y - C, p.x - C) * 180) / Math.PI + 360) % 360;
+      s += matchMedia('(prefers-reduced-motion: reduce)').matches ? '<g>' : '<g opacity="0"><animate attributeName="opacity" values="1;0.6;0;0" keyTimes="0;0.3;0.8;1" dur="' +
+        SWEEP_S + 's" begin="' + ((deg / 360) * SWEEP_S).toFixed(2) + 's" repeatCount="indefinite"/>';
+      shown.forEach((a, k) => {
+        const name = a.session_name || a.id.slice(0, 8), txt = name.length > fit ? name.slice(0, fit - 1) + '…' : name, y = y0 + k * 16;
+        s += '<circle cx="' + side * 42 + '" cy="' + y + '" r="2.6" fill="' + dotColor(a) + '"/>' +
+          '<text x="' + side * 48 + '" y="' + (y + 4) + '" text-anchor="' + (side > 0 ? 'start' : 'end') + '" font-size="12" fill="' +
+          (isStale(a) ? RED : a.status === 'waiting' ? AMBER : '#d8f6ff') + '">' + esc(txt) + '</text>';
+      });
+      if (more) s += '<text x="' + side * 48 + '" y="' + (y0 + shown.length * 16 + 4) + '" text-anchor="' + (side > 0 ? 'start' : 'end') + '" font-size="9" fill="#5d7f95" letter-spacing="1">+' + more + ' MORE</text>';
       s += '</g>';
     }
     const below = p.y >= C - 1, lx = 0, ly = below ? 50 : -42;
@@ -507,7 +558,7 @@ function render() {
   const stale = waiting.filter(isStale).length;
   $('wait-tag').textContent = waiting.length ? waiting.length + ' BLOCKED' + (stale ? ' · ' + stale + ' STALE' : '') : 'ALL CLEAR';
   roll('wait-list', waiting.length ? waiting.map((a) =>
-    '<div class="w' + (isStale(a) ? ' stale' : '') + '"><span class="n">' + esc(a.session_name || a.id.slice(0, 8)) + '</span><span class="t" data-since="' + esc(a.waiting_since) + '">' + (a.waiting_since ? elapsed(a.waiting_since) : '') + '</span>' +
+    '<div class="w' + (isStale(a) ? ' stale' : '') + '"><span class="n">' + esc(a.session_name || a.id.slice(0, 8)) + loc(a) + '</span><span class="t" data-since="' + esc(a.waiting_since) + '">' + (a.waiting_since ? digits(elapsed(a.waiting_since)) : '') + '</span>' +
     '<span class="x">OVER 2H OF WORK TIME · CLOSE IT OR WORK IT</span>' +
     '<span class="r">' + esc(a.project_name) + ' · ' + esc(a.waiting_reason || 'awaiting input') + '</span></div>').join('')
     : '<div class="empty">NO AGENT IS BLOCKED ON YOU</div>');
@@ -516,7 +567,7 @@ function render() {
   const roster = live.slice().sort((a, b) => (order[a.status] - order[b.status]) || a.project_name.localeCompare(b.project_name));
   $('roster-tag').textContent = roster.length + ' SESSIONS' + (state.hidden ? ' · ' + state.hidden + ' HEADLESS HIDDEN' : '');
   roll('roster-list', roster.length ? roster.map((a) =>
-    '<div class="a"><span class="dot ' + a.status + (isStale(a) ? ' stale' : '') + '"></span><span class="n">' + esc(a.session_name || a.id.slice(0, 8)) + '<small>' + esc(a.host) + '</small></span><span class="s">' + ago(a.last_seen) + '</span>' +
+    '<div class="a"><span class="dot ' + a.status + (isStale(a) ? ' stale' : '') + '"></span><span class="n">' + esc(a.session_name || a.id.slice(0, 8)) + loc(a) + '<small>' + esc(a.host) + '</small></span><span class="s">' + ago(a.last_seen) + '</span>' +
     '<span class="task">' + esc(a.current_task || a.last_progress || a.project_key) + '</span></div>').join('')
     : '<div class="empty">NO LIVE SESSIONS</div>');
 
@@ -543,7 +594,7 @@ const TYPES = {
   'progress': ['PROGRESS', 'c', '#00f0ff'], 'request.created': ['REQUEST', 'a', '#ffb000'], 'request.updated': ['STATUS', 'm', '#ff2bd6'],
   'request.released': ['RELEASED', 'r', '#ff3b5c'], 'response.created': ['RESPONSE', 'm', '#ff2bd6'], 'artifact.created': ['ARTIFACT', 'g', '#39ff88'],
   'project.created': ['PROJECT', 'c', '#00f0ff'], 'message.read': ['READ', 'g', '#39ff88'], 'agent.renamed': ['RENAME', 'c', '#00f0ff'],
-  'todo.created': ['TODO', 'm', '#ff2bd6'], 'todo.updated': ['TODO', 'g', '#39ff88'],
+  'todo.created': ['TODO', 'm', '#ff2bd6'], 'todo.updated': ['TODO', 'g', '#39ff88'], 'agent.moved': ['TERMINAL', 'd', '#5d7f95'],
 };
 function describe(ev) {
   const p = ev.payload || {}, who = ev.agent_id ? agentName(ev.agent_id) : '';
@@ -553,6 +604,7 @@ function describe(ev) {
       if ('waiting' in p) return who + (p.waiting ? ' WAITING: ' + p.waiting : ' resumed');
       if ('current_task' in p) return who + ' task: ' + (p.current_task || 'cleared');
       return who;
+    case 'agent.moved': return who + ' in ' + (p.app || '') + (p.tab ? ' · ' + p.tab : '');
     case 'agent.ended': return who + (p.released ? ' · released ' + p.released : '');
     case 'progress': return who + ': ' + (p.message || '');
     case 'request.created': return who + ' → ' + (p.to_agent ? agentName(p.to_agent) : projectName(ev.project_id));
@@ -624,8 +676,8 @@ function connect() {
 }
 
 function tick() {
-  $('clock').textContent = hms(new Date());
-  for (const el of document.querySelectorAll('[data-since]')) if (el.dataset.since) el.textContent = elapsed(el.dataset.since);
+  $('clock').innerHTML = digits(hms(new Date()));
+  for (const el of document.querySelectorAll('[data-since]')) if (el.dataset.since) el.innerHTML = digits(elapsed(el.dataset.since));
 }
 
 async function boot() {

@@ -259,6 +259,25 @@ describe('rename', () => {
   });
 });
 
+describe('terminal', () => {
+  it('records the terminal app and tab, and emits agent.moved only when it changes', async () => {
+    const c = client('t1');
+    await c.register({ session_id: 't1', host: 'mac', cwd: '/x', kind: 'claude-code',
+      terminal: { app: 'Warp', tab: 'tab 4', url: 'warp://session/1b973782f8154a2f8bbcd8818f525f11' } });
+    expect((await c.me()).agent).toMatchObject({ terminal_app: 'Warp', terminal_tab: 'tab 4' });
+    await c.patchSelf({ waiting: 'x', terminal: { app: 'Warp', tab: 'tab 4', url: 'warp://session/1b973782f8154a2f8bbcd8818f525f11' } });
+    await c.patchSelf({ waiting: 'x', terminal: { app: 'Warp', tab: 'tab 2', url: 'warp://session/1b973782f8154a2f8bbcd8818f525f11' } });
+    expect((await c.me()).agent.terminal_tab).toBe('tab 2');
+    const moved = store.db.prepare(`SELECT payload FROM events WHERE type = 'agent.moved'`).all() as { payload: string }[];
+    expect(moved.map((e) => JSON.parse(e.payload))).toEqual([{ app: 'Warp', tab: 'tab 2' }]);
+  });
+
+  it('only accepts warp:// links, since the HUD renders them as links', async () => {
+    const c = await agent('t2');
+    await expect(c.patchSelf({ terminal: { app: 'Warp', url: 'javascript:alert(1)' } })).rejects.toMatchObject({ status: 400 });
+  });
+});
+
 describe('requests', () => {
   it('tracks read receipts: unread until delivered, peek does not count', async () => {
     const a = await agent('a1');

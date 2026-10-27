@@ -7,6 +7,7 @@ import type {
   RequestStatus,
   SpineRequest,
   SpineResponse,
+  Terminal,
   TodoStatus,
   TodoView,
 } from './types.js';
@@ -86,7 +87,13 @@ export class SpineClient {
   end() {
     return this.call<{ ok: true; released: number }>('DELETE', '/agents/self');
   }
-  patchSelf(body: { current_task?: string | null; waiting?: string | null; keep_reason?: boolean; session_name?: string }) {
+  patchSelf(body: {
+    current_task?: string | null;
+    waiting?: string | null;
+    keep_reason?: boolean;
+    session_name?: string;
+    terminal?: Terminal;
+  }) {
     return this.call<{ agent: AgentView }>('PATCH', '/agents/self', body);
   }
   me() {

@@ -8,6 +8,15 @@ export type RequestStatus = (typeof REQUEST_STATUSES)[number];
 /** Statuses after which a request no longer needs anyone. */
 export const TERMINAL_REQUEST_STATUSES: RequestStatus[] = ['declined', 'done', 'cancelled'];
 
+/** Where the session runs: the terminal app, its window/tab, and a link that focuses it. */
+export const TerminalSchema = z.object({
+  app: z.string().trim().min(1).max(40),
+  tab: z.string().trim().max(60).nullish(),
+  /** Only deep links into a terminal app; the HUD renders this as a link. */
+  url: z.string().max(200).regex(/^warp:\/\/[\w./-]+$/).nullish(),
+});
+export type Terminal = z.infer<typeof TerminalSchema>;
+
 export const RegisterAgentSchema = z.object({
   session_id: z.string().min(1),
   host: z.string().min(1),
@@ -18,6 +27,7 @@ export const RegisterAgentSchema = z.object({
   session_name: z.string().nullish(),
   /** 'claude-code', or 'claude-code-headless' for unattended runs (claude -p). */
   kind: z.string().default('claude-code'),
+  terminal: TerminalSchema.nullish(),
 });
 export type RegisterAgent = z.infer<typeof RegisterAgentSchema>;
 
@@ -29,6 +39,7 @@ export const PatchSelfSchema = z.object({
   keep_reason: z.boolean().optional(),
   /** Display name, e.g. from Claude Code's /rename. */
   session_name: z.string().trim().min(1).max(120).optional(),
+  terminal: TerminalSchema.optional(),
 });
 
 export const ProgressSchema = z.object({ message: z.string().min(1) });
@@ -87,6 +98,9 @@ export interface Agent {
   branch: string | null;
   session_name: string | null;
   kind: string;
+  terminal_app: string | null;
+  terminal_tab: string | null;
+  terminal_url: string | null;
   status: AgentStatus;
   waiting_reason: string | null;
   waiting_since: string | null;

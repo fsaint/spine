@@ -118,6 +118,12 @@ const MIGRATIONS: string[] = [
   CREATE INDEX todos_status ON todos(status, created_at);
   CREATE INDEX todos_agent ON todos(agent_id, last_event_id);
   `,
+  `
+  -- Where the session runs, e.g. Warp / win 1 · tab 4 / warp://session/<id>.
+  ALTER TABLE agents ADD COLUMN terminal_app TEXT;
+  ALTER TABLE agents ADD COLUMN terminal_tab TEXT;
+  ALTER TABLE agents ADD COLUMN terminal_url TEXT;
+  `,
 ];
 
 export function openDb(path: string): DB {

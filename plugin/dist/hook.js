@@ -6,7 +6,7 @@ var __export = (target, all) => {
 };
 
 // packages/hooks/src/hook.ts
-import { execFileSync as execFileSync2 } from "node:child_process";
+import { execFileSync as execFileSync3 } from "node:child_process";
 import { hostname } from "node:os";
 import { basename } from "node:path";
 
@@ -4053,6 +4053,12 @@ var NEVER = INVALID;
 
 // packages/shared/src/types.ts
 var REQUEST_STATUSES = ["proposed", "accepted", "declined", "in_progress", "done", "cancelled"];
+var TerminalSchema = external_exports.object({
+  app: external_exports.string().trim().min(1).max(40),
+  tab: external_exports.string().trim().max(60).nullish(),
+  /** Only deep links into a terminal app; the HUD renders this as a link. */
+  url: external_exports.string().max(200).regex(/^warp:\/\/[\w./-]+$/).nullish()
+});
 var RegisterAgentSchema = external_exports.object({
   session_id: external_exports.string().min(1),
   host: external_exports.string().min(1),
@@ -4062,7 +4068,8 @@ var RegisterAgentSchema = external_exports.object({
   branch: external_exports.string().nullish(),
   session_name: external_exports.string().nullish(),
   /** 'claude-code', or 'claude-code-headless' for unattended runs (claude -p). */
-  kind: external_exports.string().default("claude-code")
+  kind: external_exports.string().default("claude-code"),
+  terminal: TerminalSchema.nullish()
 });
 var PatchSelfSchema = external_exports.object({
   current_task: external_exports.string().nullish(),
@@ -4071,7 +4078,8 @@ var PatchSelfSchema = external_exports.object({
   /** With `waiting`: don't replace the reason if the agent is already waiting. */
   keep_reason: external_exports.boolean().optional(),
   /** Display name, e.g. from Claude Code's /rename. */
-  session_name: external_exports.string().trim().min(1).max(120).optional()
+  session_name: external_exports.string().trim().min(1).max(120).optional(),
+  terminal: TerminalSchema.optional()
 });
 var ProgressSchema = external_exports.object({ message: external_exports.string().min(1) });
 var CreateRequestSchema = external_exports.object({
@@ -4443,11 +4451,112 @@ function summarizeTurn(message) {
   return `Done: ${clip(sentences[0].replace(/[:.]$/, ""))}`;
 }
 
+// packages/hooks/src/terminal.ts
+import { execFileSync as execFileSync2 } from "node:child_process";
+import { homedir as homedir2 } from "node:os";
+import { join as join3 } from "node:path";
+var APPS = {
+  Apple_Terminal: "Terminal",
+  WarpTerminal: "Warp",
+  "iTerm.app": "iTerm2",
+  vscode: "VS Code",
+  ghostty: "Ghostty",
+  WezTerm: "WezTerm",
+  tmux: "tmux"
+};
+var WARP_DB = join3(
+  homedir2(),
+  "Library/Group Containers/2BBY89MBSN.dev.warp/Library/Application Support/dev.warp.Warp-Stable/warp.sqlite"
+);
+function run(cmd, args, timeout) {
+  try {
+    return execFileSync2(cmd, args, { encoding: "utf8", timeout, stdio: ["ignore", "pipe", "ignore"] }).trim() || null;
+  } catch {
+    return null;
+  }
+}
+function place(win, wins, tab) {
+  return (wins > 1 ? `win ${win} \xB7 ` : "") + `tab ${tab}`;
+}
+function warpTab(uuid) {
+  if (!uuid || !/^[0-9a-f]{32}$/i.test(uuid)) return null;
+  const out = run(
+    "sqlite3",
+    [
+      "-readonly",
+      WARP_DB,
+      `SELECT (SELECT count(*) FROM windows w WHERE w.id <= t.window_id),
+              (SELECT count(*) FROM windows),
+              (SELECT count(*) FROM tabs t2 WHERE t2.window_id = t.window_id AND t2.id <= t.id)
+         FROM terminal_panes tp JOIN pane_nodes pn ON pn.id = tp.id JOIN tabs t ON t.id = pn.tab_id
+        WHERE hex(tp.uuid) = '${uuid.toUpperCase()}'`
+    ],
+    800
+  );
+  const m = out && /^(\d+)\|(\d+)\|(\d+)$/.exec(out);
+  return m ? place(Number(m[1]), Number(m[2]), Number(m[3])) : null;
+}
+function itermTab(id) {
+  const m = id && /^w(\d+)t(\d+)p\d+:/.exec(id);
+  return m ? `win ${Number(m[1]) + 1} \xB7 tab ${Number(m[2]) + 1}` : null;
+}
+function appleTerminalTab(claudePid) {
+  if (!claudePid) return null;
+  const tty = run("ps", ["-o", "tty=", "-p", String(claudePid)], 500);
+  if (!tty || !/^ttys\d+$/.test(tty)) return null;
+  const out = run(
+    "osascript",
+    [
+      "-e",
+      "on run argv",
+      "-e",
+      'tell application "Terminal"',
+      "-e",
+      "set n to count windows",
+      "-e",
+      "repeat with w from 1 to n",
+      "-e",
+      "repeat with t from 1 to count tabs of window w",
+      "-e",
+      'if tty of tab t of window w is item 1 of argv then return (w as text) & "|" & n & "|" & t',
+      "-e",
+      "end repeat",
+      "-e",
+      "end repeat",
+      "-e",
+      "end tell",
+      "-e",
+      "end run",
+      `/dev/${tty}`
+    ],
+    1500
+  );
+  const m = out && /^(\d+)\|(\d+)\|(\d+)$/.exec(out);
+  return m ? `tab ${m[3]}` : null;
+}
+function detectTerminal(claudePid, env = process.env) {
+  const program = env.TERM_PROGRAM;
+  if (!program) return null;
+  const app = APPS[program] ?? program.slice(0, 40);
+  switch (program) {
+    case "WarpTerminal": {
+      const url = env.WARP_FOCUS_URL;
+      return { app, tab: warpTab(env.WARP_TERMINAL_SESSION_UUID), url: url && /^warp:\/\/[\w./-]+$/.test(url) ? url : null };
+    }
+    case "iTerm.app":
+      return { app, tab: itermTab(env.ITERM_SESSION_ID), url: null };
+    case "Apple_Terminal":
+      return { app, tab: appleTerminalTab(claudePid), url: null };
+    default:
+      return { app, tab: null, url: null };
+  }
+}
+
 // packages/hooks/src/hook.ts
 var TIMEOUT_MS = Number(process.env.SPINE_HOOK_TIMEOUT_MS || 2e3);
 function git(cwd, args) {
   try {
-    return execFileSync2("git", args, { cwd, encoding: "utf8", timeout: 1e3, stdio: ["ignore", "pipe", "ignore"] }).trim() || null;
+    return execFileSync3("git", args, { cwd, encoding: "utf8", timeout: 1e3, stdio: ["ignore", "pipe", "ignore"] }).trim() || null;
   } catch {
     return null;
   }
@@ -4474,6 +4583,8 @@ async function main() {
       const remote = git(cwd, ["remote", "get-url", "origin"]) ?? (firstRemote ? git(cwd, ["remote", "get-url", firstRemote]) : null);
       const branch = git(cwd, ["branch", "--show-current"]);
       const host = hostname().replace(/\.local$/, "");
+      const pid = findClaudePid();
+      const headless = isHeadless();
       await spine.register({
         session_id: input.session_id,
         host,
@@ -4483,9 +4594,9 @@ async function main() {
         branch,
         // A /rename (e.g. on a resumed session) beats SPINE_AGENT_NAME, which beats repo@branch.
         session_name: readCustomTitle(input.transcript_path, input.session_id) || process.env.SPINE_AGENT_NAME || `${basename(toplevel || cwd)}${branch ? `@${branch}` : ""}`,
-        kind: isHeadless() ? "claude-code-headless" : "claude-code"
+        kind: headless ? "claude-code-headless" : "claude-code",
+        terminal: headless ? null : detectTerminal(pid)
       });
-      const pid = findClaudePid();
       if (pid) writeSessionFile(pid, input.session_id);
       const inbox = await spine.inbox();
       writeCursor(input.session_id, inbox.cursor);
@@ -4518,10 +4629,12 @@ async function main() {
     case "stop": {
       if (isHeadless()) break;
       const title = readCustomTitle(input.transcript_path, input.session_id);
+      const terminal = detectTerminal(findClaudePid());
       await spine.patchSelf({
         waiting: summarizeTurn(input.last_assistant_message) ?? "turn finished, awaiting your input",
         keep_reason: true,
-        ...title ? { session_name: title } : {}
+        ...title ? { session_name: title } : {},
+        ...terminal ? { terminal } : {}
       });
       break;
     }
