@@ -96,7 +96,7 @@ export class Store {
       }
       return existing;
     }
-    const p: Project = { id: shortId('prj'), key, git_remote, display_name: projectDisplayName(key), created_at: now() };
+    const p: Project = { id: shortId('prj'), key, git_remote, display_name: projectDisplayName(key), created_at: now(), paused_at: null };
     this.db
       .prepare('INSERT INTO projects (id, key, git_remote, display_name, created_at) VALUES (?, ?, ?, ?, ?)')
       .run(p.id, p.key, p.git_remote, p.display_name, p.created_at);
@@ -131,6 +131,7 @@ export class Store {
           .run(input.session_id, project.id, input.host, input.cwd, input.git_toplevel ?? null, input.branch ?? null,
             input.session_name ?? null, input.kind, term?.app ?? null, term?.tab ?? null, term?.url ?? null, t, t);
       }
+      this.resume(project.id, input.session_id);
       this.emit('agent.registered', project.id, input.session_id, {
         cwd: input.cwd,
         branch: input.branch ?? null,
@@ -157,6 +158,29 @@ export class Store {
     return this.db.prepare('SELECT * FROM projects WHERE id = ?').get(id) as Project;
   }
 
+  /** Pause a project (default: the caller's own). It shows gray until its next activity. */
+  pauseProject(agentId: string, ref?: string): Project {
+    const a = this.requireAgent(agentId);
+    const p = ref ? this.resolveProject(ref) : this.project(a.project_id);
+    return this.db.transaction(() => {
+      if (!p.paused_at) {
+        this.db.prepare('UPDATE projects SET paused_at = ? WHERE id = ?').run(now(), p.id);
+        this.emit('project.paused', p.id, agentId, { key: p.key });
+      }
+      return this.project(p.id);
+    })();
+  }
+
+  /**
+   * Activity in a paused project un-pauses it. Called for real work only: a session starting,
+   * a prompt, a permission granted, progress, requests, TODOs, artifacts. A turn ending
+   * (waiting on Felipe) is not activity, or the pausing turn would undo itself.
+   */
+  private resume(projectId: string, agentId: string | null) {
+    const info = this.db.prepare('UPDATE projects SET paused_at = NULL WHERE id = ? AND paused_at IS NOT NULL').run(projectId);
+    if (info.changes) this.emit('project.resumed', projectId, agentId);
+  }
+
   touch(agentId: string) {
     this.db
       .prepare(`UPDATE agents SET last_seen = ?, status = CASE WHEN status = 'offline' THEN 'online' ELSE status END, ended_at = NULL WHERE id = ?`)
@@ -169,6 +193,7 @@ export class Store {
       current_task?: string | null;
       waiting?: string | null;
       keep_reason?: boolean;
+      delegating?: string | null;
       session_name?: string;
       terminal?: Terminal;
     },
@@ -192,21 +217,38 @@ export class Store {
       }
       if (patch.waiting !== undefined) {
         if (patch.waiting) {
-          // Keep the original waiting_since if it was already waiting.
+          // Keep the original waiting_since if it was already waiting (not delegating).
           this.db
             .prepare(
-              `UPDATE agents SET status='waiting', waiting_since=COALESCE(waiting_since, ?),
-                 waiting_reason = CASE WHEN ? AND status = 'waiting' AND waiting_reason IS NOT NULL THEN waiting_reason ELSE ? END
-               WHERE id=?`,
+              `UPDATE agents SET waiting_since = CASE WHEN status = 'waiting' THEN COALESCE(waiting_since, @t) ELSE @t END, status='waiting',
+                 waiting_reason = CASE WHEN @keep AND status = 'waiting' AND waiting_reason IS NOT NULL THEN waiting_reason ELSE @reason END
+               WHERE id=@id`,
             )
-            .run(t, patch.keep_reason ? 1 : 0, patch.waiting, agentId);
+            .run({ t, keep: patch.keep_reason ? 1 : 0, reason: patch.waiting, id: agentId });
         } else {
           this.db
             .prepare(`UPDATE agents SET status='online', waiting_reason=NULL, waiting_since=NULL WHERE id=?`)
             .run(agentId);
         }
+      } else if (patch.delegating !== undefined) {
+        // Waiting on its own subagents. Reuses the waiting columns for the reason and timer.
+        if (patch.delegating) {
+          this.db
+            .prepare(
+              `UPDATE agents SET waiting_since = CASE WHEN status = 'delegating' THEN COALESCE(waiting_since, @t) ELSE @t END,
+                 status='delegating', waiting_reason=@reason WHERE id=@id`,
+            )
+            .run({ t, reason: patch.delegating, id: agentId });
+        } else {
+          this.db
+            .prepare(`UPDATE agents SET status='online', waiting_reason=NULL, waiting_since=NULL WHERE id=? AND status='delegating'`)
+            .run(agentId);
+        }
       }
       this.db.prepare('UPDATE agents SET last_seen = ?, ended_at = NULL WHERE id = ?').run(t, agentId);
+      // waiting: null means a prompt, a granted permission, or subagents done; a task change or
+      // new subagents mean work. Setting waiting (turn end, notification) and renames don't count.
+      if (patch.waiting === null || patch.current_task !== undefined || patch.delegating) this.resume(a.project_id, agentId);
       const { session_name: _name, terminal: _term, ...rest } = patch;
       if (Object.keys(rest).length) this.emit('agent.updated', a.project_id, agentId, rest as Record<string, unknown>);
     })();
@@ -342,6 +384,7 @@ export class Store {
     this.db.transaction(() => {
       this.db.prepare('INSERT INTO progress (id, agent_id, message, created_at) VALUES (?, ?, ?, ?)').run(id, agentId, message, now());
       this.db.prepare('UPDATE agents SET last_seen = ? WHERE id = ?').run(now(), agentId);
+      this.resume(a.project_id, agentId);
       this.emit('progress', a.project_id, agentId, { message });
     })();
     return { id };
@@ -374,6 +417,8 @@ export class Store {
     return this.db.transaction(() => {
       const id = shortId('req');
       const t = now();
+      this.resume(from.project_id, fromId);
+      this.resume(target.project.id, fromId);
       const ev = this.emit('request.created', target.project.id, fromId, {
         request_id: id,
         from_project: from.project_id,
@@ -413,6 +458,7 @@ export class Store {
     return this.db.transaction(() => {
       // Accepting, starting or finishing claims the request; declining an unclaimed project request leaves it unclaimed.
       const claim = status === 'cancelled' || (status === 'declined' && !r.claimed_by) ? r.claimed_by : agentId;
+      this.resume(me.project_id, agentId);
       const ev = this.emit('request.updated', r.to_project, agentId, { request_id: id, status, from: r.status });
       this.db
         .prepare('UPDATE requests SET status = ?, claimed_by = ?, last_event_id = ?, updated_at = ? WHERE id = ?')
@@ -433,6 +479,7 @@ export class Store {
     }
     return this.db.transaction(() => {
       const id = shortId('rsp');
+      this.resume(me.project_id, agentId);
       const ev = this.emit('response.created', r.to_project, agentId, { request_id: requestId, response_id: id });
       this.db
         .prepare(
@@ -603,6 +650,7 @@ export class Store {
     return this.db.transaction(() => {
       const id = shortId('todo');
       const t = now();
+      this.resume(me.project_id, agentId);
       const ev = this.emit('todo.created', me.project_id, agentId, { todo_id: id, title: body.title });
       this.db
         .prepare(
@@ -681,6 +729,7 @@ export class Store {
           'INSERT INTO artifacts (id, agent_id, request_id, name, mime, size, sha256, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
         )
         .run(a.id, a.agent_id, a.request_id, a.name, a.mime, a.size, a.sha256, a.created_at);
+      if (agent) this.resume(agent.project_id, agentId);
       this.emit('artifact.created', agent?.project_id ?? null, agentId, { artifact_id: a.id, name: a.name });
     })();
     return a;

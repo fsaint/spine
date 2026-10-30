@@ -4077,6 +4077,8 @@ var PatchSelfSchema = external_exports.object({
   waiting: external_exports.string().nullish(),
   /** With `waiting`: don't replace the reason if the agent is already waiting. */
   keep_reason: external_exports.boolean().optional(),
+  /** A string marks the agent waiting on its own subagents, not on the user; null clears it. */
+  delegating: external_exports.string().nullish(),
   /** Display name, e.g. from Claude Code's /rename. */
   session_name: external_exports.string().trim().min(1).max(120).optional(),
   terminal: TerminalSchema.optional()
@@ -4202,6 +4204,10 @@ var SpineClient = class {
   }
   listProjects() {
     return this.call("GET", "/projects");
+  }
+  /** Pause this session's project, or `project` (id, key, remote or name). */
+  pauseProject(project) {
+    return this.call("POST", `/projects/${encodeURIComponent(project ?? "self")}/pause`);
   }
   progress(message) {
     return this.call("POST", "/progress", { message });
@@ -4329,6 +4335,51 @@ function hasWaitingFlag(sessionId) {
 }
 function clearWaitingFlag(sessionId) {
   rmSync(join2(WAITING_DIR, sessionId), { force: true });
+}
+var SUBAGENTS_DIR = join2(CONFIG_DIR, "subagents");
+var SUBAGENT_TTL_MS = 2 * 60 * 60 * 1e3;
+function subagentFile(sessionId) {
+  return join2(SUBAGENTS_DIR, `${sessionId}.json`);
+}
+function readSubagents(sessionId) {
+  try {
+    const s = JSON.parse(readFileSync2(subagentFile(sessionId), "utf8"));
+    const cutoff = Date.now() - SUBAGENT_TTL_MS;
+    for (const [id, at] of Object.entries(s.agents ?? {})) if (at < cutoff) delete s.agents[id];
+    return { agents: s.agents ?? {}, delegating: !!s.delegating };
+  } catch {
+    return { agents: {} };
+  }
+}
+function writeSubagents(sessionId, s) {
+  mkdirSync(SUBAGENTS_DIR, { recursive: true });
+  writeFileSync(subagentFile(sessionId), JSON.stringify(s));
+}
+function addSubagent(sessionId, agentId) {
+  const s = readSubagents(sessionId);
+  s.agents[agentId] = Date.now();
+  writeSubagents(sessionId, s);
+}
+function removeSubagent(sessionId, agentId) {
+  const s = readSubagents(sessionId);
+  delete s.agents[agentId];
+  const running = Object.keys(s.agents).length;
+  const delegating = !!s.delegating;
+  if (!running) s.delegating = false;
+  writeSubagents(sessionId, s);
+  return { running, delegating };
+}
+function runningSubagents(sessionId) {
+  return Object.keys(readSubagents(sessionId).agents).length;
+}
+function setDelegating(sessionId, on) {
+  const s = readSubagents(sessionId);
+  if (!!s.delegating === on) return;
+  s.delegating = on;
+  writeSubagents(sessionId, s);
+}
+function clearSubagents(sessionId) {
+  rmSync(subagentFile(sessionId), { force: true });
 }
 
 // packages/hooks/src/format.ts
@@ -4554,6 +4605,7 @@ function detectTerminal(claudePid, env = process.env) {
 
 // packages/hooks/src/hook.ts
 var TIMEOUT_MS = Number(process.env.SPINE_HOOK_TIMEOUT_MS || 2e3);
+var delegatingReason = (n) => `waiting on ${n} subagent${n === 1 ? "" : "s"}`;
 function git(cwd, args) {
   try {
     return execFileSync3("git", args, { cwd, encoding: "utf8", timeout: 1e3, stdio: ["ignore", "pipe", "ignore"] }).trim() || null;
@@ -4605,6 +4657,7 @@ async function main() {
     }
     case "prompt-submit": {
       clearWaitingFlag(input.session_id);
+      setDelegating(input.session_id, false);
       const title = readCustomTitle(input.transcript_path, input.session_id);
       await spine.patchSelf({ waiting: null, ...title ? { session_name: title } : {} });
       const since = readCursor(input.session_id);
@@ -4630,12 +4683,23 @@ async function main() {
       if (isHeadless()) break;
       const title = readCustomTitle(input.transcript_path, input.session_id);
       const terminal = detectTerminal(findClaudePid());
+      const running = runningSubagents(input.session_id);
+      setDelegating(input.session_id, running > 0);
       await spine.patchSelf({
-        waiting: summarizeTurn(input.last_assistant_message) ?? "turn finished, awaiting your input",
-        keep_reason: true,
+        ...running ? { delegating: delegatingReason(running) } : { waiting: summarizeTurn(input.last_assistant_message) ?? "turn finished, awaiting your input", keep_reason: true },
         ...title ? { session_name: title } : {},
         ...terminal ? { terminal } : {}
       });
+      break;
+    }
+    case "subagent-start": {
+      if (input.agent_id) addSubagent(input.session_id, input.agent_id);
+      break;
+    }
+    case "subagent-stop": {
+      if (!input.agent_id) break;
+      const { running, delegating } = removeSubagent(input.session_id, input.agent_id);
+      if (delegating) await spine.patchSelf(running ? { delegating: delegatingReason(running) } : { waiting: null });
       break;
     }
     case "session-end": {
@@ -4644,6 +4708,7 @@ async function main() {
       if (pid) removeSessionFile(pid, input.session_id);
       removeCursor(input.session_id);
       clearWaitingFlag(input.session_id);
+      clearSubagents(input.session_id);
       break;
     }
   }

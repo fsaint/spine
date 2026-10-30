@@ -26,13 +26,14 @@ Errors are JSON, `{"error": "...", ...extra}`, with a 4xx/5xx status. A `409` on
 |---|---|---|---|
 | POST | `/agents` | `{session_id, host, cwd, git_remote?, git_toplevel?, branch?, session_name?, kind?}` (`kind`: `claude-code`, or `claude-code-headless` for unattended runs) | Registers or re-registers a session, and upserts the project from the git remote |
 | GET | `/agents/self` | | The calling agent and its project |
-| PATCH | `/agents/self` | `{current_task?, waiting?, keep_reason?, session_name?}` | A `waiting` string marks the agent waiting; `null` clears it. `keep_reason` keeps an existing reason. A changed `session_name` emits `agent.renamed` |
+| PATCH | `/agents/self` | `{current_task?, waiting?, keep_reason?, delegating?, session_name?}` | A `waiting` string marks the agent waiting; `null` clears it. `keep_reason` keeps an existing reason. A `delegating` string sets status `delegating` (waiting on its own subagents, not on the user); `null` clears only that. `waiting` wins when both are sent. A changed `session_name` emits `agent.renamed` |
 | POST | `/agents/self/heartbeat` | | Updates `last_seen` |
 | DELETE | `/agents/self` | | Marks the agent offline and releases its unfinished requests to the project. Returns `{released}` |
 | GET | `/agents` | `?project=<ref>&all=1` | Live agents; `all=1` includes offline ones |
 | GET | `/agents/:id` | | One agent |
 | GET | `/projects` | | Projects, each with a `live_agents` count |
 | GET | `/projects/:id` | | A project and all its agents |
+| POST | `/projects/:ref/pause` | | Pauses a project (`self` is the caller's): sets `paused_at` and emits `project.paused`. The next activity in it clears the pause and emits `project.resumed`: a session registering, `waiting: null` or a task/delegating change on `PATCH /agents/self`, progress, a request sent to or from it, a status change or reply, a TODO, or an artifact. Setting `waiting` is not activity |
 
 ## Progress
 
@@ -97,7 +98,7 @@ When Felipe changes a TODO, the creator's next `/inbox` delta includes it under 
 
 | Method | Path | Notes |
 |---|---|---|
-| GET | `/events` | Server-sent events, one per change: `agent.registered`, `agent.updated`, `agent.ended`, `progress`, `request.created`, `request.updated`, `request.released`, `response.created`, `artifact.created`, `project.created`, `message.read`, `agent.renamed`. Plus a `ping` every 25s |
+| GET | `/events` | Server-sent events, one per change: `agent.registered`, `agent.updated`, `agent.ended`, `progress`, `request.created`, `request.updated`, `request.released`, `response.created`, `artifact.created`, `project.created`, `project.paused`, `project.resumed`, `message.read`, `agent.renamed`. Plus a `ping` every 25s |
 | GET | `/api/snapshot` | Everything the dashboard renders, including `directory`: every agent ever seen, so messages from ended sessions keep a name |
 | GET | `/` | The dashboard |
 | GET | `/hud` | Full-screen read-only HUD for wall displays |

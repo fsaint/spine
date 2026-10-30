@@ -1,6 +1,6 @@
 /**
  * Spine lifecycle hook. One entry point for every Claude Code hook event:
- *   node hook.js <session-start|prompt-submit|tool-used|notification|stop|session-end>
+ *   node hook.js <session-start|prompt-submit|tool-used|notification|stop|subagent-start|subagent-stop|session-end>
  *
  * Fails open: if Spine is unreachable or anything throws, exit 0 with no
  * output, so a Spine outage never blocks a session.
@@ -10,6 +10,8 @@ import { hostname } from 'node:os';
 import { basename } from 'node:path';
 import {
   SpineClient,
+  addSubagent,
+  clearSubagents,
   clearWaitingFlag,
   findClaudePid,
   hasWaitingFlag,
@@ -17,6 +19,9 @@ import {
   readCursor,
   removeCursor,
   removeSessionFile,
+  removeSubagent,
+  runningSubagents,
+  setDelegating,
   setWaitingFlag,
   writeCursor,
   writeSessionFile,
@@ -38,9 +43,13 @@ interface HookInput {
   transcript_path?: string;
   /** Stop: Claude's final message of the turn. */
   last_assistant_message?: string;
+  /** SubagentStart/SubagentStop: the subagent's id. */
+  agent_id?: string;
 }
 
 const TIMEOUT_MS = Number(process.env.SPINE_HOOK_TIMEOUT_MS || 2000);
+
+const delegatingReason = (n: number) => `waiting on ${n} subagent${n === 1 ? '' : 's'}`;
 
 function git(cwd: string, args: string[]): string | null {
   try {
@@ -103,6 +112,7 @@ async function main() {
 
     case 'prompt-submit': {
       clearWaitingFlag(input.session_id);
+      setDelegating(input.session_id, false);
       // /rename runs no hook of its own, so pick the new name up on the next prompt or turn end.
       const title = readCustomTitle(input.transcript_path, input.session_id);
       await spine.patchSelf({ waiting: null, ...(title ? { session_name: title } : {}) });
@@ -137,12 +147,30 @@ async function main() {
       // Tabs get moved and closed, so re-check where this session sits at every turn end.
       const title = readCustomTitle(input.transcript_path, input.session_id);
       const terminal = detectTerminal(findClaudePid());
+      // Background subagents still running: the session waits on them, not on Felipe.
+      const running = runningSubagents(input.session_id);
+      setDelegating(input.session_id, running > 0);
       await spine.patchSelf({
-        waiting: summarizeTurn(input.last_assistant_message) ?? 'turn finished, awaiting your input',
-        keep_reason: true,
+        ...(running
+          ? { delegating: delegatingReason(running) }
+          : { waiting: summarizeTurn(input.last_assistant_message) ?? 'turn finished, awaiting your input', keep_reason: true }),
         ...(title ? { session_name: title } : {}),
         ...(terminal ? { terminal } : {}),
       });
+      break;
+    }
+
+    case 'subagent-start': {
+      if (input.agent_id) addSubagent(input.session_id, input.agent_id);
+      break;
+    }
+
+    case 'subagent-stop': {
+      if (!input.agent_id) break;
+      const { running, delegating } = removeSubagent(input.session_id, input.agent_id);
+      // Only talk to Spine if Stop reported this session as delegating. With none left,
+      // the session resumes to read the results, and its own Stop decides what comes next.
+      if (delegating) await spine.patchSelf(running ? { delegating: delegatingReason(running) } : { waiting: null });
       break;
     }
 
@@ -152,6 +180,7 @@ async function main() {
       if (pid) removeSessionFile(pid, input.session_id);
       removeCursor(input.session_id);
       clearWaitingFlag(input.session_id);
+      clearSubagents(input.session_id);
       break;
     }
   }

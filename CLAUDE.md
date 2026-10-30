@@ -10,7 +10,7 @@ Every markdown file in this repo is linked here and from the README. Add new doc
 - [docs/OPERATIONS.md](docs/OPERATIONS.md): how Spine works, configuration, deploying, shipping plugin changes, backups, token rotation, troubleshooting
 - [docs/API.md](docs/API.md): HTTP API reference
 - [plugin/skills/spine/SKILL.md](plugin/skills/spine/SKILL.md): the skill agents follow when using Spine (proposals-only rule)
-- [plugin/commands/status.md](plugin/commands/status.md), [plugin/commands/inbox.md](plugin/commands/inbox.md), [plugin/commands/send.md](plugin/commands/send.md): the `/spine:*` commands
+- [plugin/commands/status.md](plugin/commands/status.md), [plugin/commands/inbox.md](plugin/commands/inbox.md), [plugin/commands/send.md](plugin/commands/send.md), [plugin/commands/pause.md](plugin/commands/pause.md): the `/spine:*` commands
 
 ## Working in this repo
 

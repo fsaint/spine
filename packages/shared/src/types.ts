@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
-export const AGENT_STATUSES = ['online', 'waiting', 'idle', 'offline'] as const;
+/** 'delegating': the turn ended but the agent's own background subagents are still running. */
+export const AGENT_STATUSES = ['online', 'waiting', 'delegating', 'idle', 'offline'] as const;
 export type AgentStatus = (typeof AGENT_STATUSES)[number];
 
 export const REQUEST_STATUSES = ['proposed', 'accepted', 'declined', 'in_progress', 'done', 'cancelled'] as const;
@@ -37,6 +38,8 @@ export const PatchSelfSchema = z.object({
   waiting: z.string().nullish(),
   /** With `waiting`: don't replace the reason if the agent is already waiting. */
   keep_reason: z.boolean().optional(),
+  /** A string marks the agent waiting on its own subagents, not on the user; null clears it. */
+  delegating: z.string().nullish(),
   /** Display name, e.g. from Claude Code's /rename. */
   session_name: z.string().trim().min(1).max(120).optional(),
   terminal: TerminalSchema.optional(),
@@ -87,6 +90,8 @@ export interface Project {
   git_remote: string | null;
   display_name: string;
   created_at: string;
+  /** Set by /spine:pause; the next activity in the project clears it. */
+  paused_at: string | null;
 }
 
 export interface Agent {

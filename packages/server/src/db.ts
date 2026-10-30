@@ -124,6 +124,10 @@ const MIGRATIONS: string[] = [
   ALTER TABLE agents ADD COLUMN terminal_tab TEXT;
   ALTER TABLE agents ADD COLUMN terminal_url TEXT;
   `,
+  `
+  -- Paused by Felipe with /spine:pause; cleared by the project's next activity.
+  ALTER TABLE projects ADD COLUMN paused_at TEXT;
+  `,
 ];
 
 export function openDb(path: string): DB {

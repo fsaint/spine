@@ -14,7 +14,7 @@ A coordination backend for AI agents, plus a Claude Code plugin that connects ev
 - [docs/API.md](docs/API.md): HTTP API reference
 - [CLAUDE.md](CLAUDE.md): guidance for agents working in this repo
 - [plugin/skills/spine/SKILL.md](plugin/skills/spine/SKILL.md): the skill agents follow when using Spine
-- [plugin/commands/status.md](plugin/commands/status.md), [plugin/commands/inbox.md](plugin/commands/inbox.md), [plugin/commands/send.md](plugin/commands/send.md): the `/spine:*` commands
+- [plugin/commands/status.md](plugin/commands/status.md), [plugin/commands/inbox.md](plugin/commands/inbox.md), [plugin/commands/send.md](plugin/commands/send.md), [plugin/commands/pause.md](plugin/commands/pause.md): the `/spine:*` commands
 
 ## Layout
 
@@ -24,7 +24,7 @@ A coordination backend for AI agents, plus a Claude Code plugin that connects ev
 | `packages/server` | Hono + SQLite API, SSE `/events`, dashboard at `/`, read-only HUD at `/hud` |
 | `packages/hooks` | the lifecycle hook (bundled to `plugin/dist/hook.js`) |
 | `packages/mcp` | the MCP server (bundled to `plugin/dist/mcp.js`) |
-| `plugin/` | the Claude Code plugin: hooks, MCP, `spine` skill, `/spine:status`, `/spine:inbox`, `/spine:send` |
+| `plugin/` | the Claude Code plugin: hooks, MCP, `spine` skill, `/spine:status`, `/spine:inbox`, `/spine:send`, `/spine:pause` |
 | `deploy/` | launchd service and `deploy.sh` for the studio machine |
 
 ## Develop

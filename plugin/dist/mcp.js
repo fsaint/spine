@@ -21588,6 +21588,8 @@ var PatchSelfSchema = external_exports.object({
   waiting: external_exports.string().nullish(),
   /** With `waiting`: don't replace the reason if the agent is already waiting. */
   keep_reason: external_exports.boolean().optional(),
+  /** A string marks the agent waiting on its own subagents, not on the user; null clears it. */
+  delegating: external_exports.string().nullish(),
   /** Display name, e.g. from Claude Code's /rename. */
   session_name: external_exports.string().trim().min(1).max(120).optional(),
   terminal: TerminalSchema.optional()
@@ -21714,6 +21716,10 @@ var SpineClient = class {
   listProjects() {
     return this.call("GET", "/projects");
   }
+  /** Pause this session's project, or `project` (id, key, remote or name). */
+  pauseProject(project) {
+    return this.call("POST", `/projects/${encodeURIComponent(project ?? "self")}/pause`);
+  }
   progress(message) {
     return this.call("POST", "/progress", { message });
   }
@@ -21810,6 +21816,8 @@ function resolveSessionId() {
 }
 var CURSORS_DIR = join2(CONFIG_DIR, "cursors");
 var WAITING_DIR = join2(CONFIG_DIR, "waiting");
+var SUBAGENTS_DIR = join2(CONFIG_DIR, "subagents");
+var SUBAGENT_TTL_MS = 2 * 60 * 60 * 1e3;
 
 // packages/mcp/src/server.ts
 var MIME = {
@@ -21903,6 +21911,12 @@ server.tool(
   'Mark this agent as blocked waiting on Felipe, with a reason (e.g. "needs decision on schema"). Cleared automatically on his next prompt.',
   { reason: external_exports.string().min(1) },
   ({ reason }) => run(async (c) => (await c.patchSelf({ waiting: reason })).agent)
+);
+server.tool(
+  "spine_pause",
+  `Pause a project at Felipe's request (/spine:pause): it shows gray on the dashboard and HUD and drops out of "waiting on you". Any later activity in the project (a prompt, a new session, progress, a request) un-pauses it.`,
+  { project: external_exports.string().optional().describe("Project id, key, remote URL or name. Defaults to this session's project") },
+  ({ project }) => run(async (c) => (await c.pauseProject(project)).project)
 );
 server.tool(
   "spine_delegate",

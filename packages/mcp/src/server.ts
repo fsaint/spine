@@ -101,6 +101,14 @@ server.tool(
 );
 
 server.tool(
+  'spine_pause',
+  'Pause a project at Felipe\'s request (/spine:pause): it shows gray on the dashboard and HUD and drops out of ' +
+    '"waiting on you". Any later activity in the project (a prompt, a new session, progress, a request) un-pauses it.',
+  { project: z.string().optional().describe('Project id, key, remote URL or name. Defaults to this session\'s project') },
+  ({ project }) => run(async (c) => (await c.pauseProject(project)).project),
+);
+
+server.tool(
   'spine_delegate',
   'Send a request to another agent or project. It arrives as a PROPOSAL: the receiving session will not act on it without ' +
     'Felipe\'s explicit go there. Only call this after Felipe approved the target and full text in this session. ' +

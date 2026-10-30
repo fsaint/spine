@@ -91,6 +91,7 @@ export class SpineClient {
     current_task?: string | null;
     waiting?: string | null;
     keep_reason?: boolean;
+    delegating?: string | null;
     session_name?: string;
     terminal?: Terminal;
   }) {
@@ -107,6 +108,10 @@ export class SpineClient {
   }
   listProjects() {
     return this.call<{ projects: (Project & { live_agents: number })[] }>('GET', '/projects');
+  }
+  /** Pause this session's project, or `project` (id, key, remote or name). */
+  pauseProject(project?: string) {
+    return this.call<{ project: Project }>('POST', `/projects/${encodeURIComponent(project ?? 'self')}/pause`);
   }
   progress(message: string) {
     return this.call<{ id: string }>('POST', '/progress', { message });

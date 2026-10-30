@@ -105,3 +105,67 @@ export function hasWaitingFlag(sessionId: string): boolean {
 export function clearWaitingFlag(sessionId: string) {
   rmSync(join(WAITING_DIR, sessionId), { force: true });
 }
+
+// Subagents this session has running. A background subagent outlives the turn
+// that launched it, so at Stop a non-empty set means the session is waiting on
+// its own agents, not on Felipe. `delegating` records that Stop reported it.
+const SUBAGENTS_DIR = join(CONFIG_DIR, 'subagents');
+// A subagent killed without a SubagentStop must not pin the session forever.
+const SUBAGENT_TTL_MS = 2 * 60 * 60 * 1000;
+
+interface SubagentState {
+  agents: Record<string, number>;
+  delegating?: boolean;
+}
+
+function subagentFile(sessionId: string) {
+  return join(SUBAGENTS_DIR, `${sessionId}.json`);
+}
+
+function readSubagents(sessionId: string): SubagentState {
+  try {
+    const s = JSON.parse(readFileSync(subagentFile(sessionId), 'utf8')) as SubagentState;
+    const cutoff = Date.now() - SUBAGENT_TTL_MS;
+    for (const [id, at] of Object.entries(s.agents ?? {})) if (at < cutoff) delete s.agents[id];
+    return { agents: s.agents ?? {}, delegating: !!s.delegating };
+  } catch {
+    return { agents: {} };
+  }
+}
+
+function writeSubagents(sessionId: string, s: SubagentState) {
+  mkdirSync(SUBAGENTS_DIR, { recursive: true });
+  writeFileSync(subagentFile(sessionId), JSON.stringify(s));
+}
+
+export function addSubagent(sessionId: string, agentId: string) {
+  const s = readSubagents(sessionId);
+  s.agents[agentId] = Date.now();
+  writeSubagents(sessionId, s);
+}
+
+/** Drops one subagent. Returns how many are left and whether Stop had reported delegating. */
+export function removeSubagent(sessionId: string, agentId: string): { running: number; delegating: boolean } {
+  const s = readSubagents(sessionId);
+  delete s.agents[agentId];
+  const running = Object.keys(s.agents).length;
+  const delegating = !!s.delegating;
+  if (!running) s.delegating = false;
+  writeSubagents(sessionId, s);
+  return { running, delegating };
+}
+
+export function runningSubagents(sessionId: string): number {
+  return Object.keys(readSubagents(sessionId).agents).length;
+}
+
+export function setDelegating(sessionId: string, on: boolean) {
+  const s = readSubagents(sessionId);
+  if (!!s.delegating === on) return;
+  s.delegating = on;
+  writeSubagents(sessionId, s);
+}
+
+export function clearSubagents(sessionId: string) {
+  rmSync(subagentFile(sessionId), { force: true });
+}

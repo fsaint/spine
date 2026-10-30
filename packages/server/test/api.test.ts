@@ -172,6 +172,28 @@ describe('registration and projects', () => {
     expect((await a.me()).agent.waiting_reason).toBe('need a schema decision');
   });
 
+  it('tracks waiting on its own subagents apart from waiting on the user', async () => {
+    const a = await agent('s-a');
+    await a.patchSelf({ waiting: 'turn finished' });
+    await a.patchSelf({ delegating: 'waiting on 2 subagents' });
+    const d = (await a.me()).agent;
+    expect(d.status).toBe('delegating');
+    expect(d.waiting_reason).toBe('waiting on 2 subagents');
+    await a.patchSelf({ delegating: 'waiting on 1 subagent' });
+    const d2 = (await a.me()).agent;
+    expect(d2.waiting_since).toBe(d.waiting_since);
+    expect(d2.waiting_reason).toBe('waiting on 1 subagent');
+    // keep_reason never keeps a delegating reason: once it's Felipe's turn, say what the turn asks.
+    await a.patchSelf({ waiting: 'Asks: ship it?', keep_reason: true });
+    expect((await a.me()).agent).toMatchObject({ status: 'waiting', waiting_reason: 'Asks: ship it?' });
+    // delegating: null only clears delegating, never a real wait.
+    await a.patchSelf({ delegating: null });
+    expect((await a.me()).agent.status).toBe('waiting');
+    await a.patchSelf({ delegating: 'waiting on 1 subagent' });
+    await a.patchSelf({ waiting: null });
+    expect((await a.me()).agent).toMatchObject({ status: 'online', waiting_reason: null, waiting_since: null });
+  });
+
   it('reports sibling joins and leaves after the cursor', async () => {
     const a = await agent('s-a');
     const { cursor } = await a.inbox();
@@ -441,6 +463,40 @@ describe('artifacts', () => {
     expect([...raw.bytes]).toEqual([0x89, 0x50, 0x4e, 0x47]);
 
     await expect(a.respond(request.id, 'bad', ['art_nope'])).rejects.toMatchObject({ status: 400 });
+  });
+});
+
+describe('pause', () => {
+  it('grays a project until its next activity; a turn ending is not activity', async () => {
+    const a = await agent('s-a');
+    const other = await agent('s-x', { cwd: '/tmp/x', remote: null });
+    const paused = (key = 'github.com/fsaint/spine') =>
+      store.listProjects().find((p) => p.key === key)!.paused_at;
+
+    expect((await a.pauseProject()).project.paused_at).toBeTruthy();
+    // The Stop hook of the pausing turn, and notifications, set waiting: still paused.
+    await a.patchSelf({ waiting: 'turn finished', keep_reason: true });
+    expect(paused()).toBeTruthy();
+
+    // A prompt clears waiting: resumed.
+    await a.patchSelf({ waiting: null });
+    expect(paused()).toBeNull();
+
+    // Another session can pause it by name; a new session in it resumes it.
+    await other.pauseProject('spine');
+    expect(paused()).toBeTruthy();
+    await agent('s-b');
+    expect(paused()).toBeNull();
+
+    // A request into a paused project resumes it, and both events reach the log.
+    await a.pauseProject();
+    await other.delegate({ to: 'github.com/fsaint/spine', what: 'look' });
+    expect(paused()).toBeNull();
+    const types = (store.db.prepare(`SELECT type FROM events WHERE type LIKE 'project.%'`).all() as { type: string }[]).map((r) => r.type);
+    expect(types.filter((t) => t === 'project.paused')).toHaveLength(3);
+    expect(types.filter((t) => t === 'project.resumed')).toHaveLength(3);
+
+    await expect(a.pauseProject('nope')).rejects.toMatchObject({ status: 404 });
   });
 });
 

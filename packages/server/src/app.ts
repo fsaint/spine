@@ -193,6 +193,12 @@ export function createApp(store: Store, opts: AppOptions) {
 
   app.get('/projects', (c) => c.json({ projects: store.listProjects() }));
 
+  // Pause the caller's project, or another one by id, key, remote or name. Its next activity un-pauses it.
+  app.post('/projects/:ref/pause', (c) => {
+    const ref = c.req.param('ref');
+    return c.json({ project: store.pauseProject(c.get('session')!, ref === 'self' ? undefined : ref) });
+  });
+
   app.get('/projects/:id', (c) => {
     const project = store.project(c.req.param('id'));
     if (!project) throw new HttpError(404, 'no such project');

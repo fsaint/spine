@@ -33,12 +33,13 @@ export const DASHBOARD_HTML = /* html */ `<!doctype html>
   .muted { color: var(--muted); }
   .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
   .pill { display: inline-block; padding: 0 7px; border-radius: 999px; font-size: 11px; font-weight: 600; border: 1px solid currentColor; }
-  .s-online { color: var(--ok); } .s-waiting { color: var(--wait); } .s-idle, .s-offline { color: var(--idle); }
+  .s-online { color: var(--ok); } .s-waiting { color: var(--wait); } .s-delegating { color: var(--accent); } .s-idle, .s-offline { color: var(--idle); }
   .r-proposed { color: var(--wait); } .r-accepted, .r-in_progress { color: var(--accent); } .r-done { color: var(--ok); }
   .r-declined, .r-cancelled { color: var(--idle); }
   .project { margin-top: 10px; }
   .project:first-child { margin-top: 0; }
   .project h3 { margin: 0 0 4px; font-size: 14px; }
+  .project.paused { opacity: 0.45; filter: grayscale(1); }
   .req { padding: 8px 0; border-top: 1px solid var(--line); }
   .req:first-child { border-top: 0; }
   .req .what { font-weight: 600; }
@@ -136,7 +137,9 @@ function projectName(id) {
 }
 
 function render() {
-  const waiting = state.agents.filter((a) => a.status === 'waiting')
+  // A paused project doesn't wait on anyone until it's active again.
+  const paused = new Set(state.projects.filter((p) => p.paused_at).map((p) => p.id));
+  const waiting = state.agents.filter((a) => a.status === 'waiting' && !paused.has(a.project_id))
     .sort((a, b) => (a.waiting_since || '').localeCompare(b.waiting_since || ''));
   $('waiting-list').innerHTML = waiting.length ? waiting.map((a) =>
     '<div class="row"><span class="name">' + esc(a.project_name) + '</span>' +
@@ -151,7 +154,8 @@ function render() {
   }
   $('projects').innerHTML = byProject.size ? [...byProject.entries()].map(([pid, agents]) => {
     const p = state.projects.find((x) => x.id === pid) || { display_name: pid, key: '' };
-    return '<div class="project"><h3>' + esc(p.display_name) + ' <span class="mono muted">' + esc(p.key) + '</span></h3>' +
+    return '<div class="project' + (p.paused_at ? ' paused' : '') + '"><h3>' + esc(p.display_name) + ' <span class="mono muted">' + esc(p.key) + '</span>' +
+      (p.paused_at ? ' <span class="pill" style="color:var(--idle)" title="Paused ' + ago(p.paused_at) + ' ago; any activity resumes it">paused</span>' : '') + '</h3>' +
       agents.map((a) => '<div class="row"><span class="pill s-' + a.status + '">' + a.status + '</span>' +
         '<span class="name">' + esc(a.session_name || a.id.slice(0, 8)) + '</span>' +
         (/-headless$/.test(a.kind) ? '<span class="pill" style="color:var(--idle)">headless</span>' : '') +
@@ -239,7 +243,8 @@ function connect() {
   es.onerror = () => { $('live').textContent = 'reconnecting…'; $('live').classList.remove('on'); };
   es.onmessage = scheduleRefresh;
   for (const t of ['project.created', 'agent.registered', 'agent.updated', 'agent.ended', 'progress', 'request.created',
-    'request.updated', 'request.released', 'response.created', 'artifact.created', 'message.read', 'agent.renamed']) es.addEventListener(t, scheduleRefresh);
+    'request.updated', 'request.released', 'response.created', 'artifact.created', 'message.read', 'agent.renamed',
+    'project.paused', 'project.resumed']) es.addEventListener(t, scheduleRefresh);
 }
 refresh().then(connect);
 setInterval(() => state && render(), 30000);

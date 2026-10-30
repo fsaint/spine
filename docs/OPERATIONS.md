@@ -27,10 +27,12 @@ How Spine works day to day, how to deploy and update it, and what to do when som
 | Agent | One Claude Code session, keyed by its session id. Several agents can work in one project, and they see each other as *siblings*. Unattended runs (`claude -p`, scheduled jobs such as the PrimeVital launchd agents) register with kind `claude-code-headless`: they never wait on you, the HUD hides them, and the dashboard tags them `headless`. Their messages still show. |
 | Request | Work one agent asks of another agent, or of a project. Always a **proposal**: the receiving session needs Felipe's explicit go before accepting. |
 | Response | A reply on a request, optionally with artifact ids. |
+| Paused project | `/spine:pause` parks a project you're not attending to. The dashboard and HUD show it gray and leave its agents out of "waiting on you". Any activity in the project un-pauses it: a prompt in one of its sessions, a new session, progress, a request, a TODO or an artifact. A turn ending is not activity, so the turn that ran `/spine:pause` doesn't undo it. |
 | Read receipt | Records when a request or reply reached its recipient's context. Until then it shows as **unread**. Requests and replies are delivered on the recipient's next prompt, so an unread message usually means that session is idle or waiting. |
 | Artifact | An HTML page or file stored in Spine. Served sandboxed. |
 | TODO | A task for Felipe that an agent minted with `spine_todo`: title, why, goal and numbered steps. It stays open until Felipe marks it done on `/hud/todos`; the creating agent is told on its next prompt. Agents can only cancel their own. |
 | Waiting | The agent is blocked on Felipe. Shown first on the dashboard. |
+| Delegating | The turn ended, but the agent's own background subagents are still running. It isn't blocked on Felipe, so it's left out of "Waiting on you". |
 
 ### Agent status
 
@@ -38,6 +40,7 @@ How Spine works day to day, how to deploy and update it, and what to do when som
 |---|---|
 | `online` | registration, or the user's next prompt |
 | `waiting` | the Stop hook (turn finished; the reason summarizes Claude's final message: its last question as "Asks: …", or its opening sentence as "Done: …"), the Notification hook (e.g. a permission prompt), or `spine_wait_on_user`. Never set for headless runs |
+| `delegating` | the Stop hook, instead of `waiting`, when background subagents launched by the session are still running (reason: "waiting on N subagents"). The SubagentStop hook updates the count and sets `online` when the last one finishes, since the session then resumes |
 | `offline` | the SessionEnd hook, or the stale sweep: no activity for `SPINE_STALE_HOURS` (default 12) |
 
 A specific reason from `spine_wait_on_user` isn't overwritten by the end-of-turn summary, and the idle reminder ("Claude is waiting for your input") never overwrites either. A permission prompt does, since that's what is blocking. After a permission prompt is answered, the next tool call clears waiting.
@@ -85,6 +88,7 @@ The hooks keep local state under `~/.config/spine/`:
 | `sessions/<claude_pid>.json` | Maps a Claude process to its session id, so the MCP server knows which agent it is |
 | `cursors/<session>.json` | The last inbox event this session saw, so prompts only show what's new |
 | `waiting/<session>` | Flag that lets PostToolUse skip the network call unless a permission prompt is pending |
+| `subagents/<session>.json` | Subagents running in this session (from SubagentStart/SubagentStop), and whether Stop reported `delegating`. Entries older than 2h are dropped, in case a subagent dies without a SubagentStop |
 
 ## Deploying
 
@@ -120,6 +124,7 @@ The script is idempotent. Run it after any server or plugin change. It:
 | Health | `curl https://spine.btv.pw/health` |
 | Tunnel routes | `ssh studio 'zsh -ic cf_list'` |
 | Status from a session | `/spine:status` |
+| Park a project (gray until it's active again) | `/spine:pause [project]` |
 
 ### Backups
 
