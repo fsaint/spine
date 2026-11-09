@@ -23,5 +23,5 @@ await Promise.all([
 // Zip the plugin so the server can offer it as an archive-source marketplace.
 mkdirSync('packages/server/dist', { recursive: true });
 rmSync('packages/server/dist/spine-plugin.zip', { force: true });
-execFileSync('zip', ['-qrX', '../packages/server/dist/spine-plugin.zip', '.', '-x', '*.DS_Store'], { cwd: 'plugin' });
+execFileSync('zip', ['-qrX', '../packages/server/dist/spine-plugin.zip', '.', '-x', '*.DS_Store', '-x', '*.test.tsx'], { cwd: 'plugin' });
 console.log('  packages/server/dist/spine-plugin.zip');

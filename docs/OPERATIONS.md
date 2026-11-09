@@ -90,6 +90,21 @@ The hooks keep local state under `~/.config/spine/`:
 | `waiting/<session>` | Flag that lets PostToolUse skip the network call unless a permission prompt is pending |
 | `subagents/<session>.json` | Subagents running in this session (from SubagentStart/SubagentStop), and whether Stop reported `delegating`. Entries older than 2h are dropped, in case a subagent dies without a SubagentStop |
 
+### Focus pane
+
+The plugin ships a Claude Code hooks module, `plugin/hooks/focus.tsx`, listed under `modules` in `hooks/hooks.json`. Every session opens a **Spine focus** pane that follows whichever iTerm2 tab has focus. The pane shows that tab's session (name, project, branch, status, waiting reason, task, last progress) and the newest artifacts in its project. It needs no server support:
+
+1. `lsappinfo` checks that iTerm2 is frontmost.
+2. AppleScript asks iTerm2 for the focused session's tty.
+3. `ps` finds the `claude` process on that tty, and `sessions/<claude_pid>.json` names its agent.
+4. The pane fetches `/agents/:id` and `/artifacts?project=` with the token from `config.json`.
+
+Sessions share one probe through `~/.config/spine/focus.json`. The session that finds the file older than 1.2s probes again and rewrites it, and the others only read it. A session refetches the same agent at most every 5s. A session whose pane isn't drawn does nothing.
+
+The pane opens on its own in terminals 144 columns or wider. `/spine-focus` opens it in narrower ones. The first run asks macOS for permission to control iTerm2. Warp and Terminal.app are not followed yet.
+
+Test it with `claude plugin test plugin`; vitest skips `plugin/`, and the build leaves `*.test.tsx` out of the zip.
+
 ## Deploying
 
 ```sh

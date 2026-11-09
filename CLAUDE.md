@@ -27,6 +27,7 @@ Every markdown file in this repo is linked here and from the README. Add new doc
 - `packages/server/src/app.ts`: Hono routes. Public plugin routes are registered **before** the auth middleware.
 - `packages/hooks/src/hook.ts`: one entry point per hook event. It must fail open and always exit 0.
 - `packages/mcp/src/server.ts`: the `spine_*` tools; a thin wrapper over `SpineClient`.
+- `plugin/hooks/focus.tsx`: the focus pane, a Claude Code hooks module (not bundled). Test with `claude plugin test plugin`.
 
 ## Rules
 
