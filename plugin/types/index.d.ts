@@ -34,12 +34,28 @@ export type Focus = {
   updatedAt: string | null
 }
 
-/** ~/.config/spine/focus.json: one probe shared by every session's pane. */
-export type FocusCache = Focus & {
+/** ~/.config/spine/focus.json: one probe of the focused tab, shared by every session's pane. */
+export type FocusCache = {
   /** When the focused tab was last probed (ms). */
   probedAt: number
-  /** When the agent and artifacts were last fetched (ms). */
-  fetchedAt: number
+  /** The focused agent; kept while iTerm2 is not frontmost. */
+  targetId: string | null
+  /** Why the pane is not following live, e.g. "iTerm2 not frontmost". */
+  note: string | null
+  /** tty -> the claude pid and agent seen there, so a revisited tab skips ps. */
+  ttys: Record<string, { pid: string; id: string }>
+}
+
+/** ~/.config/spine/snapshot.json: what the pane draws, from one /api/snapshot. */
+export type SnapshotCache = {
+  /** When it was fetched (ms). */
+  at: number
+  agents: FocusAgent[]
+  artifacts: FocusArtifact[]
+  /** agent id -> project id, every agent ever seen, to file artifacts under a project. */
+  projects: Record<string, string>
+  /** Focused agents the snapshot lacked (offline), fetched one by one. */
+  extra: Record<string, FocusAgent>
 }
 
 declare module 'claude-code' {

@@ -22,8 +22,9 @@ type World = { front: string; tty: string | null; ps: string; sessions: Record<s
 const files: Record<string, string> = {}
 let probes = 0
 const patches: { url: string; session?: string; body?: string }[] = []
+const requests: string[] = []
 
-const AGENTS: Record<string, object> = {
+const AGENTS: Record<string, { id: string; project_id: string } & Record<string, unknown>> = {
   'agent-a': {
     id: 'agent-a', project_id: 'p1', project_name: 'spine', session_name: 'hud work', cwd: '/x', branch: 'master',
     status: 'waiting', waiting_reason: 'needs your go', waiting_since: new Date().toISOString(), current_task: 'Redesign HUD',
@@ -34,10 +35,26 @@ const AGENTS: Record<string, object> = {
     status: 'online', waiting_reason: null, waiting_since: null, current_task: 'Triage inbox', last_progress: null,
     terminal_app: 'iTerm2', terminal_tab: 'win 1 · tab 4', last_seen: new Date().toISOString(),
   },
+  // Offline: not in the snapshot, only behind /agents/:id.
+  'agent-c': {
+    id: 'agent-c', project_id: 'p1', project_name: 'spine', session_name: 'old run', cwd: '/x', branch: 'master',
+    status: 'offline', waiting_reason: null, waiting_since: null, current_task: null, last_progress: null,
+    terminal_app: 'iTerm2', terminal_tab: 'win 1 · tab 5', last_seen: new Date().toISOString(),
+  },
+}
+
+const SNAPSHOT = {
+  agents: [AGENTS['agent-a'], AGENTS['agent-b']],
+  artifacts: [
+    { id: 'f1', agent_id: 'agent-a', name: 'hud-mock.png', mime: 'image/png', size: 1, created_at: new Date().toISOString() },
+    { id: 'f2', agent_id: 'agent-b', name: 'inbox.md', mime: 'text/markdown', size: 1, created_at: new Date().toISOString() },
+  ],
+  directory: Object.values(AGENTS).map(a => ({ id: a.id, project_id: a.project_id })),
 }
 
 function world(on: On, w: World) {
   for (const k of Object.keys(files)) delete files[k]
+  requests.length = 0
   mock.env(on, { HOME: '/home/me' })
   on('command.register', () => ({ value: { command: 'spine-focus' } }))
   on('ui.open', () => ({ value: { isPlaced: true } }))
@@ -52,7 +69,10 @@ function world(on: On, w: World) {
     if (e.argv[0] === 'sh') return ok(`"LSDisplayName"="${w.front}"`)
     if (e.argv[0] === 'osascript') probes++
     if (e.argv[0] === 'osascript') return w.tty ? ok(w.tty) : ok('')
-    if (e.argv[0] === 'ps') return ok(w.ps)
+    if (e.argv[0] === 'ps') {
+      pss++
+      return ok(w.ps)
+    }
     return ok('')
   })
   on('fs.read', (_, e) => {
@@ -68,13 +88,14 @@ function world(on: On, w: World) {
       patches.push({ url: e.url, session: e.init.headers?.['x-spine-session'], body: e.init.body })
       return { value: { status: 200, ok: true, headers: {}, text: '{}' } }
     }
+    requests.push(e.url.replace('https://spine.test', ''))
     const a = /\/agents\/([\w-]+)$/.exec(e.url)
-    const body = a
-      ? AGENTS[a[1]] ? { agent: AGENTS[a[1]] } : null
-      : { artifacts: [{ id: 'f1', agent_id: 'agent-a', name: 'hud-mock.png', mime: 'image/png', size: 1, created_at: new Date().toISOString() }] }
+    const body = e.url.endsWith('/api/snapshot') ? SNAPSHOT : a && AGENTS[a[1]] ? { agent: AGENTS[a[1]] } : null
     return { value: { status: body ? 200 : 404, ok: !!body, headers: {}, text: JSON.stringify(body) } }
   })
 }
+
+let pss = 0
 
 async function texts($: Engine) {
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
@@ -84,47 +105,70 @@ async function texts($: Engine) {
 }
 
 test('follows the focused tab to its Spine session', async ($, on) => {
-  const w: World = { front: 'iTerm2', tty: '/dev/ttys003', ps: '  101 -zsh\n  202 claude\n', sessions: { '202': 'agent-a', '303': 'agent-b' } }
+  const w: World = { front: 'iTerm2', tty: '/dev/ttys003', ps: '  101 -zsh\n  202 claude\n', sessions: { '202': 'agent-a', '303': 'agent-b', '404': 'agent-c' } }
   world(on, w)
   const clock = mock.clock(on)
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
 
-  await clock.advance(1500)
+  await clock.advance(500)
+  await clock.settle()
   let shown = await texts($)
   expect(shown).toContain('hud work')
   expect(shown).toContain('waiting')
   expect(shown).toContain('needs your go')
   expect(shown).toContain('hud-mock.png')
+  expect(shown).not.toContain('inbox.md')
   // The name in lights: a 3-row half-block banner of the session name.
   expect(shown).toContain('█')
+  expect(requests).toEqual(['/api/snapshot'])
 
-  // Another tab takes focus.
+  // Another tab takes focus: drawn on the next tick, from the snapshot, with no request.
   w.tty = '/dev/ttys004'
   w.ps = '  303 /usr/local/bin/claude\n'
-  await clock.advance(1500)
+  await clock.advance(500)
   shown = await texts($)
   expect(shown).toContain('mail sweep')
   expect(shown).toContain('Triage inbox')
+  expect(shown).toContain('inbox.md')
+  expect(requests).toEqual(['/api/snapshot'])
 
-  // A probe younger than 1.2s, written by another session, is reused.
+  // Back to the first tab: its tty is remembered, so no ps.
+  w.tty = '/dev/ttys003'
+  const psBefore = pss
+  await clock.advance(500)
+  expect(await texts($)).toContain('hud work')
+  expect(pss).toBe(psBefore)
+
+  // A probe younger than 400ms, written by another session, is reused.
   const before = probes
-  w.ps = '  202 claude\n'
-  files['/home/me/.config/spine/focus.json'] = JSON.stringify({ ...JSON.parse(files['/home/me/.config/spine/focus.json']), probedAt: clock.now() + 1500 })
-  await clock.advance(1500)
+  w.tty = '/dev/ttys004'
+  files['/home/me/.config/spine/focus.json'] = JSON.stringify({ ...JSON.parse(files['/home/me/.config/spine/focus.json']), probedAt: clock.now() + 500 })
+  await clock.advance(500)
   expect(probes).toBe(before)
-  expect(await texts($)).toContain('mail sweep')
+  expect(await texts($)).toContain('hud work')
+
+  // An offline session is not in the snapshot: fetched on its own.
+  w.tty = '/dev/ttys005'
+  w.ps = '  404 claude\n'
+  await clock.advance(1500)
+  await clock.settle()
+  shown = await texts($)
+  expect(shown).toContain('old run')
+  expect(requests).toContain('/agents/agent-c')
 
   // iTerm2 loses the front: keep the session, say so.
   w.front = 'Safari'
-  await clock.advance(1500)
+  await clock.advance(500)
   shown = await texts($)
-  expect(shown).toContain('mail sweep')
+  expect(shown).toContain('old run')
   expect(shown).toContain('iTerm2 not frontmost')
 
-  // A plain shell tab.
+  // The session in a remembered tab ended (its session file is gone): a plain shell now.
   w.front = 'iTerm2'
+  w.tty = '/dev/ttys004'
   w.ps = '  555 -zsh\n'
-  await clock.advance(1500)
+  delete w.sessions['303']
+  await clock.advance(500)
   shown = await texts($)
   expect(shown).toContain('no Claude session in this tab')
   expect(shown).not.toContain('mail sweep')
@@ -142,12 +186,17 @@ test('a /rename reaches Spine and the pane at once', async ($, on) => {
   on('command.run', () => ({ text: '' }))
   const clock = mock.clock(on)
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-  await clock.advance(1500)
+  await clock.advance(500)
+  await clock.settle()
   expect(await texts($)).toContain('hud work')
 
-  await $.command.run({ command: 'rename', args: 'SPINE' })
+  await $.command.run({ command: 'rename', args: 'SPINE', origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 160 } })
   expect(patches.at(-1)).toEqual({ url: 'https://spine.test/agents/self', session: 'agent-a', body: JSON.stringify({ session_name: 'SPINE' }) })
-  const shown = await texts($)
+  let shown = await texts($)
   expect(shown).toContain('SPINE')
   expect(shown).not.toContain('hud work')
+  // Other panes read it from the shared snapshot cache.
+  await clock.advance(500)
+  shown = await texts($)
+  expect(shown).toContain('SPINE')
 })

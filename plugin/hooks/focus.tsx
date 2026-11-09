@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface as $, Register } from 'claude-code'
 
-import type { Focus, FocusAgent, FocusArtifact, FocusCache } from '../types'
+import type { Focus, FocusAgent, FocusArtifact, FocusCache, SnapshotCache } from '../types'
 import { bannerLines, bannerName } from './banner'
 
 // The focus pane: follows the focused iTerm2 tab and shows its Spine session
@@ -9,22 +9,29 @@ import { bannerLines, bannerName } from './banner'
 //
 // Tab tty (AppleScript) -> the claude process on that tty (ps) -> the session
 // file the SessionStart hook wrote -> the Spine agent. Every session runs this
-// module, so they share one probe through ~/.config/spine/focus.json: whoever
-// finds it stale refreshes it, the rest just read it. A session whose pane is
-// not drawn does nothing. Every step fails quiet; nothing here blocks a turn.
+// module, so they share two caches under ~/.config/spine/:
+//   focus.json     which agent is focused; reprobed when older than PROBE_MS
+//   snapshot.json  agents and artifacts from /api/snapshot; refreshed every SNAP_MS
+// Whoever finds a cache stale refreshes it, the rest just read it. A switch is
+// drawn from snapshot.json, so no request sits between a tab switch and the
+// pane. A session whose pane is not drawn does nothing. Every step fails
+// quiet; nothing here blocks a turn.
 
 const PANE = 'spine-focus'
-const POLL_MS = 1500
+const POLL_MS = 500
 /** A probe younger than this is reused as is. */
-const PROBE_MS = 1200
-/** The same agent is refetched at most this often. */
-const REFETCH_MS = 5000
+const PROBE_MS = 400
+/** The snapshot is refreshed at most this often... */
+const SNAP_MS = 4000
+/** ...or after this long when it lacks the focused agent. */
+const MISS_MS = 1000
 const EMPTY: Focus = { agent: null, artifacts: [], note: null, updatedAt: null }
 
 // Change the tag when Focus's fields change: it declines what an earlier version stored.
 const focus = atom({ plugin: 'spine', key: 'focus' } as const, EMPTY, { shape: 'focus-1' })
 
-let busy = false
+let probing = false
+let fetching = false
 let config: { url: string; token: string } | null = null
 let homeDir: string | null = null
 
@@ -50,6 +57,14 @@ async function readJson<T>($: $, path: string): Promise<T | null> {
   }
 }
 
+async function writeJson($: $, path: string, value: unknown) {
+  try {
+    await $.fs.write(path, JSON.stringify(value))
+  } catch {
+    // another session will write it
+  }
+}
+
 async function loadConfig($: $) {
   if (config) return config
   const h = await home($)
@@ -58,22 +73,38 @@ async function loadConfig($: $) {
   return config
 }
 
-/** The Spine agent id of the session in the focused iTerm2 tab; null for none, undefined when iTerm2 isn't in front. */
-async function focusedAgentId($: $, h: string): Promise<string | null | undefined> {
+async function sessionOf($: $, h: string, pid: string): Promise<string | null> {
+  const id = (await readJson<{ session_id?: unknown }>($, `${h}/.config/spine/sessions/${pid}.json`))?.session_id
+  return typeof id === 'string' ? id : null
+}
+
+/**
+ * Probes which agent is focused. `ttys` remembers the claude pid behind each
+ * tty, so a tab seen before skips ps; the session file still confirms it.
+ */
+async function probe($: $, h: string, prev: FocusCache | null, now: number): Promise<FocusCache> {
+  const ttys = { ...(prev?.ttys ?? {}) }
+  const done = (targetId: string | null, note: string | null): FocusCache => ({ probedAt: now, targetId, note, ttys })
   const front = await sh($, ['sh', '-c', 'lsappinfo info -only name "$(lsappinfo front)"'])
-  if (!front || !/"iTerm2"/.test(front)) return undefined
+  if (!front || !/"iTerm2"/.test(front)) return done(prev?.targetId ?? null, 'iTerm2 not frontmost')
   const tty = await sh($, ['osascript', '-e', 'tell application "iTerm2" to get tty of current session of current window'])
   const m = tty && /^\/dev\/(ttys\d+)$/.exec(tty)
-  if (!m) return null
+  if (!m) return done(null, 'no Claude session in this tab')
+  const known = ttys[m[1]]
+  if (known && (await sessionOf($, h, known.pid)) === known.id) return done(known.id, null)
+  delete ttys[m[1]]
   const ps = await sh($, ['ps', '-t', m[1], '-o', 'pid=,comm='])
-  if (!ps) return null
-  for (const line of ps.split('\n')) {
+  for (const line of (ps ?? '').split('\n')) {
     const p = /^\s*(\d+)\s+(.+)$/.exec(line)
     if (!p || !(p[2].trim().split('/').pop() ?? '').startsWith('claude')) continue
-    const id = (await readJson<{ session_id?: unknown }>($, `${h}/.config/spine/sessions/${p[1]}.json`))?.session_id
-    if (typeof id === 'string') return id
+    const id = await sessionOf($, h, p[1])
+    if (!id) continue
+    ttys[m[1]] = { pid: p[1], id }
+    const keys = Object.keys(ttys)
+    if (keys.length > 64) delete ttys[keys[0]]
+    return done(id, null)
   }
-  return null
+  return done(null, 'no Claude session in this tab')
 }
 
 async function get<T>($: $, path: string): Promise<T | null> {
@@ -87,6 +118,33 @@ async function get<T>($: $, path: string): Promise<T | null> {
   }
 }
 
+/** One /api/snapshot, kept to what the pane draws; plus the focused agent if the snapshot lacks it. */
+async function fetchSnapshot($: $, path: string, targetId: string | null, now: number) {
+  const snap = await get<{ agents: FocusAgent[]; artifacts: FocusArtifact[]; directory: { id: string; project_id: string }[] }>($, '/api/snapshot')
+  if (!snap) return
+  const next: SnapshotCache = {
+    at: now,
+    agents: snap.agents,
+    artifacts: snap.artifacts,
+    projects: Object.fromEntries(snap.directory.map(d => [d.id, d.project_id])),
+    extra: {},
+  }
+  if (targetId && !next.agents.some(a => a.id === targetId)) {
+    // Offline, or registered after the snapshot was taken.
+    const one = (await get<{ agent: FocusAgent }>($, `/agents/${encodeURIComponent(targetId)}`))?.agent
+    if (one) next.extra[one.id] = one
+  }
+  await writeJson($, path, next)
+}
+
+function compose(f: FocusCache, snap: SnapshotCache | null): Focus {
+  const id = f.targetId
+  const agent = (id && (snap?.agents.find(a => a.id === id) ?? snap?.extra[id])) || null
+  const artifacts = agent && snap ? snap.artifacts.filter(x => x.agent_id && snap.projects[x.agent_id] === agent.project_id).slice(0, 8) : []
+  const note = f.note ?? (id && !agent && snap ? 'session not known to Spine' : null)
+  return { agent, artifacts, note, updatedAt: new Date().toISOString() }
+}
+
 async function show($: $, next: Focus) {
   await update($, focus, prev => {
     const same = JSON.stringify({ ...prev, updatedAt: null }) === JSON.stringify({ ...next, updatedAt: null })
@@ -94,36 +152,14 @@ async function show($: $, next: Focus) {
   })
 }
 
-/** Probes focus and fetches its agent, reusing what the cache still holds. */
-async function refresh($: $, h: string, cache: FocusCache | null, now: number): Promise<FocusCache> {
-  const found = await focusedAgentId($, h)
-  let note: string | null = null
-  let target = cache?.agent?.id ?? null
-  if (found === undefined) note = 'iTerm2 not frontmost'
-  else if (found === null) {
-    target = null
-    note = 'no Claude session in this tab'
-  } else target = found
-
-  let { agent, artifacts, fetchedAt } = cache ?? { ...EMPTY, fetchedAt: 0 }
-  if (!target) {
-    agent = null
-    artifacts = []
-  } else if (target !== agent?.id || now - fetchedAt > REFETCH_MS) {
-    agent = (await get<{ agent: FocusAgent }>($, `/agents/${encodeURIComponent(target)}`))?.agent ?? null
-    artifacts = []
-    if (agent) {
-      const a = await get<{ artifacts: FocusArtifact[] }>($, `/artifacts?project=${encodeURIComponent(agent.project_id)}`)
-      artifacts = (a?.artifacts ?? []).slice(0, 8)
-    } else note = 'session not known to Spine'
-    fetchedAt = now
-  }
-  return { agent, artifacts, note, updatedAt: new Date().toISOString(), probedAt: now, fetchedAt }
+/** A stamp from the future (clock skew, a stale file) counts as stale too. */
+function stale(at: number | undefined, now: number, ms: number): boolean {
+  return typeof at !== 'number' || now - at > ms || at > now
 }
 
 /**
  * After a /rename: tell Spine now rather than at the next prompt, and patch the
- * name wherever this session is on show, so every pane picks it up at once.
+ * name into the snapshot cache, so every pane picks it up at once.
  */
 async function renamed($: $, name: string) {
   const self = await $.session.id()
@@ -140,42 +176,55 @@ async function renamed($: $, name: string) {
     }
   }
   const h = await home($)
-  const path = h ? `${h}/.config/spine/focus.json` : null
-  const cache = path ? await readJson<FocusCache>($, path) : null
-  if (path && cache?.agent?.id === self) {
-    try {
-      await $.fs.write(path, JSON.stringify({ ...cache, agent: { ...cache.agent, session_name: name } }))
-    } catch {
-      // next refetch has it
-    }
+  const path = h ? `${h}/.config/spine/snapshot.json` : null
+  const snap = path ? await readJson<SnapshotCache>($, path) : null
+  if (path && snap) {
+    const patch = (a: FocusAgent) => (a.id === self ? { ...a, session_name: name } : a)
+    await writeJson($, path, {
+      ...snap,
+      agents: snap.agents.map(patch),
+      extra: Object.fromEntries(Object.entries(snap.extra).map(([k, a]) => [k, patch(a)])),
+    })
   }
   await update($, focus, f => (f.agent?.id === self ? { ...f, agent: { ...f.agent, session_name: name } } : f))
 }
 
 async function poll($: $) {
-  if (busy) return
-  busy = true
+  if (probing) return
+  probing = true
   try {
     const pane = (await $.ui.panes()).find(p => p.id === PANE)
     if (!pane?.isPlaced) return
     const h = await home($)
     if (!h) return
-    const path = `${h}/.config/spine/focus.json`
+    const focusPath = `${h}/.config/spine/focus.json`
+    const snapPath = `${h}/.config/spine/snapshot.json`
     const now = await $.clock.now()
-    let cache = await readJson<FocusCache>($, path)
-    // A stamp from the future (clock skew, a stale file) counts as stale too.
-    if (!cache || typeof cache.probedAt !== 'number' || now - cache.probedAt > PROBE_MS || cache.probedAt > now) {
-      cache = await refresh($, h, cache, now)
-      try {
-        await $.fs.write(path, JSON.stringify(cache))
-      } catch {
-        // another session will write it
-      }
+    let f = await readJson<FocusCache>($, focusPath)
+    if (!f || stale(f.probedAt, now, PROBE_MS)) {
+      f = await probe($, h, f, now)
+      await writeJson($, focusPath, f)
     }
-    const { probedAt: _p, fetchedAt: _f, ...shown } = cache
-    await show($, shown)
+    // Draw from what is cached first; fetch after, off the switch path.
+    const snap = await readJson<SnapshotCache>($, snapPath)
+    await show($, compose(f, snap))
+    const missing = !!f.targetId && !snap?.agents.some(a => a.id === f!.targetId) && !snap?.extra[f.targetId]
+    if (!fetching && (!snap || stale(snap.at, now, missing ? MISS_MS : SNAP_MS))) {
+      fetching = true
+      const target = f.targetId
+      void fetchSnapshot($, snapPath, target, now)
+        .then(async () => {
+          const fresh = await readJson<SnapshotCache>($, snapPath)
+          const latest = (await readJson<FocusCache>($, focusPath)) ?? f!
+          await show($, compose(latest, fresh))
+        })
+        .catch(() => undefined)
+        .finally(() => {
+          fetching = false
+        })
+    }
   } finally {
-    busy = false
+    probing = false
   }
 }
 

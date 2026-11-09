@@ -94,14 +94,21 @@ The hooks keep local state under `~/.config/spine/`:
 
 The plugin ships a Claude Code hooks module, `plugin/hooks/focus.tsx`, listed under `modules` in `hooks/hooks.json`. Every session opens a **Spine focus** pane that follows whichever iTerm2 tab has focus. The pane shows that tab's session (name, project, branch, status, waiting reason, task, last progress) and the newest artifacts in its project. The name is drawn large in a block font (`plugin/hooks/banner.ts`). It uses the `/rename` name if there is one, else the last folder of the repo or working directory. Long names wrap onto several lines, and a name with no room falls back to plain text.
 
-A `/rename` is pushed to Spine at once (`PATCH /agents/self`) instead of waiting for the next prompt. The cached entry is patched as well, so every pane shows the new name straight away. It needs no server support:
+It needs no server support:
 
 1. `lsappinfo` checks that iTerm2 is frontmost.
 2. AppleScript asks iTerm2 for the focused session's tty.
 3. `ps` finds the `claude` process on that tty, and `sessions/<claude_pid>.json` names its agent.
-4. The pane fetches `/agents/:id` and `/artifacts?project=` with the token from `config.json`.
+4. The agent's details and its project's artifacts come from `/api/snapshot`, with the token from `config.json`.
 
-Sessions share one probe through `~/.config/spine/focus.json`. The session that finds the file older than 1.2s probes again and rewrites it, and the others only read it. A session refetches the same agent at most every 5s. A session whose pane isn't drawn does nothing.
+Sessions share two caches in `~/.config/spine/`, so the work doesn't grow with the number of sessions:
+
+- `focus.json` says which agent is focused. Panes poll every 500ms, and the session that finds it older than 400ms probes again. It also remembers the claude pid seen behind each tty, so a tab visited before skips `ps`. The session file still confirms the pid.
+- `snapshot.json` holds the agents, artifacts and agent→project map from one `GET /api/snapshot`. It's refreshed every 4s, or after 1s when it lacks the focused agent. An offline agent is fetched on its own with `/agents/:id`.
+
+A tab switch is drawn from these caches, with no server request in between, so the pane follows within about half a second. A session whose pane isn't drawn does nothing.
+
+A `/rename` is pushed to Spine at once (`PATCH /agents/self`) instead of waiting for the next prompt. `snapshot.json` is patched as well, so every pane shows the new name straight away.
 
 The pane opens on its own in terminals 144 columns or wider. `/spine-focus` opens it in narrower ones. The first run asks macOS for permission to control iTerm2. Warp and Terminal.app are not followed yet.
 
