@@ -92,7 +92,9 @@ The hooks keep local state under `~/.config/spine/`:
 
 ### Focus pane
 
-The plugin ships a Claude Code hooks module, `plugin/hooks/focus.tsx`, listed under `modules` in `hooks/hooks.json`. Every session opens a **Spine focus** pane that follows whichever iTerm2 tab has focus. The pane shows that tab's session (name, project, branch, status, waiting reason, task, last progress) and the newest artifacts in its project. It needs no server support:
+The plugin ships a Claude Code hooks module, `plugin/hooks/focus.tsx`, listed under `modules` in `hooks/hooks.json`. Every session opens a **Spine focus** pane that follows whichever iTerm2 tab has focus. The pane shows that tab's session (name, project, branch, status, waiting reason, task, last progress) and the newest artifacts in its project. The name is drawn large in a block font (`plugin/hooks/banner.ts`). It uses the `/rename` name if there is one, else the last folder of the repo or working directory. Long names wrap onto several lines, and a name with no room falls back to plain text.
+
+A `/rename` is pushed to Spine at once (`PATCH /agents/self`) instead of waiting for the next prompt. The cached entry is patched as well, so every pane shows the new name straight away. It needs no server support:
 
 1. `lsappinfo` checks that iTerm2 is frontmost.
 2. AppleScript asks iTerm2 for the focused session's tty.

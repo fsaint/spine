@@ -4,6 +4,7 @@ export type FocusAgent = {
   project_name: string
   session_name: string | null
   cwd: string
+  git_toplevel: string | null
   branch: string | null
   status: string
   waiting_reason: string | null

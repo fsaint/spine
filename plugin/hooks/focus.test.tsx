@@ -21,6 +21,7 @@ type World = { front: string; tty: string | null; ps: string; sessions: Record<s
 
 const files: Record<string, string> = {}
 let probes = 0
+const patches: { url: string; session?: string; body?: string }[] = []
 
 const AGENTS: Record<string, object> = {
   'agent-a': {
@@ -36,6 +37,7 @@ const AGENTS: Record<string, object> = {
 }
 
 function world(on: On, w: World) {
+  for (const k of Object.keys(files)) delete files[k]
   mock.env(on, { HOME: '/home/me' })
   on('command.register', () => ({ value: { command: 'spine-focus' } }))
   on('ui.open', () => ({ value: { isPlaced: true } }))
@@ -62,6 +64,10 @@ function world(on: On, w: World) {
     throw new Error('ENOENT')
   })
   on('http.fetch', (_, e) => {
+    if (e.init?.method === 'PATCH') {
+      patches.push({ url: e.url, session: e.init.headers?.['x-spine-session'], body: e.init.body })
+      return { value: { status: 200, ok: true, headers: {}, text: '{}' } }
+    }
     const a = /\/agents\/([\w-]+)$/.exec(e.url)
     const body = a
       ? AGENTS[a[1]] ? { agent: AGENTS[a[1]] } : null
@@ -89,6 +95,8 @@ test('follows the focused tab to its Spine session', async ($, on) => {
   expect(shown).toContain('waiting')
   expect(shown).toContain('needs your go')
   expect(shown).toContain('hud-mock.png')
+  // The name in lights: a 3-row half-block banner of the session name.
+  expect(shown).toContain('█')
 
   // Another tab takes focus.
   w.tty = '/dev/ttys004'
@@ -126,4 +134,20 @@ test('follows the focused tab to its Spine session', async ($, on) => {
   const idle = probes
   await clock.advance(4500)
   expect(probes).toBe(idle)
+})
+
+test('a /rename reaches Spine and the pane at once', async ($, on) => {
+  world(on, { front: 'iTerm2', tty: '/dev/ttys003', ps: '  202 claude\n', sessions: { '202': 'agent-a' } })
+  on('session.id', () => ({ value: 'agent-a' }))
+  on('command.run', () => ({ text: '' }))
+  const clock = mock.clock(on)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await clock.advance(1500)
+  expect(await texts($)).toContain('hud work')
+
+  await $.command.run({ command: 'rename', args: 'SPINE' })
+  expect(patches.at(-1)).toEqual({ url: 'https://spine.test/agents/self', session: 'agent-a', body: JSON.stringify({ session_name: 'SPINE' }) })
+  const shown = await texts($)
+  expect(shown).toContain('SPINE')
+  expect(shown).not.toContain('hud work')
 })

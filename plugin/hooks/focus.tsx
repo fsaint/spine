@@ -2,6 +2,7 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface as $, Register } from 'claude-code'
 
 import type { Focus, FocusAgent, FocusArtifact, FocusCache } from '../types'
+import { bannerLines, bannerName } from './banner'
 
 // The focus pane: follows the focused iTerm2 tab and shows its Spine session
 // and the newest artifacts in its project.
@@ -120,6 +121,37 @@ async function refresh($: $, h: string, cache: FocusCache | null, now: number): 
   return { agent, artifacts, note, updatedAt: new Date().toISOString(), probedAt: now, fetchedAt }
 }
 
+/**
+ * After a /rename: tell Spine now rather than at the next prompt, and patch the
+ * name wherever this session is on show, so every pane picks it up at once.
+ */
+async function renamed($: $, name: string) {
+  const self = await $.session.id()
+  const c = await loadConfig($)
+  if (c) {
+    try {
+      await $.http.fetch(`${c.url}/agents/self`, {
+        method: 'PATCH',
+        headers: { authorization: `Bearer ${c.token}`, 'x-spine-session': self, 'content-type': 'application/json' },
+        body: JSON.stringify({ session_name: name }),
+      })
+    } catch {
+      // the hooks sync it at the next prompt anyway
+    }
+  }
+  const h = await home($)
+  const path = h ? `${h}/.config/spine/focus.json` : null
+  const cache = path ? await readJson<FocusCache>($, path) : null
+  if (path && cache?.agent?.id === self) {
+    try {
+      await $.fs.write(path, JSON.stringify({ ...cache, agent: { ...cache.agent, session_name: name } }))
+    } catch {
+      // next refetch has it
+    }
+  }
+  await update($, focus, f => (f.agent?.id === self ? { ...f, agent: { ...f.agent, session_name: name } } : f))
+}
+
 async function poll($: $) {
   if (busy) return
   busy = true
@@ -131,7 +163,8 @@ async function poll($: $) {
     const path = `${h}/.config/spine/focus.json`
     const now = await $.clock.now()
     let cache = await readJson<FocusCache>($, path)
-    if (!cache || typeof cache.probedAt !== 'number' || now - cache.probedAt > PROBE_MS) {
+    // A stamp from the future (clock skew, a stale file) counts as stale too.
+    if (!cache || typeof cache.probedAt !== 'number' || now - cache.probedAt > PROBE_MS || cache.probedAt > now) {
       cache = await refresh($, h, cache, now)
       try {
         await $.fs.write(path, JSON.stringify(cache))
@@ -159,6 +192,13 @@ export const register: Register = on => {
     return { text: 'Spine focus pane opened.' }
   })
 
+  on('command.run', { command: 'rename' }, async ($, e, next) => {
+    const done = await next(e)
+    const name = e.args.trim().slice(0, 120)
+    if (name) await renamed($, name)
+    return done
+  })
+
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const { Box, Text } = $.ui.resolve(e)
     const f = await read($, focus)
@@ -175,17 +215,25 @@ export const register: Register = on => {
 
     const where = [a.terminal_app, a.terminal_tab].filter(Boolean).join(' · ')
     const status = a.status === 'waiting' && a.waiting_since ? `waiting ${age(a.waiting_since)}` : a.status
-    const room = Math.max(0, rows - 8)
+    const color = STATUS_COLOR[a.status] ?? 'subtle'
+    const big = bannerLines(bannerName(a), Math.max(10, e.props.bodyColumns - 1)) ?? []
+    const room = Math.max(0, rows - 8 - (big.length ? big.length + 1 : 0))
 
     return (
       <Box flexDirection="column">
+        {big.map(line => (
+          <Text color="claude" bold>
+            {line || ' '}
+          </Text>
+        ))}
+        {big.length > 0 && <Text> </Text>}
         <Text bold wrap="truncate-end">{a.session_name ?? a.id.slice(0, 8)}</Text>
         <Text dimColor wrap="truncate-end">
           {a.project_name}
           {a.branch ? ` · ${a.branch}` : ''}
           {where ? ` · ${where}` : ''}
         </Text>
-        <Text color={STATUS_COLOR[a.status] ?? 'subtle'} bold>
+        <Text color={color} bold>
           ● {status}
         </Text>
         {a.status === 'waiting' && a.waiting_reason && <Text wrap="truncate-end">  {a.waiting_reason}</Text>}
