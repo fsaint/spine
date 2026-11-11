@@ -24,6 +24,9 @@ let probes = 0
 const patches: { url: string; session?: string; body?: string }[] = []
 const requests: string[] = []
 
+// Far more than three pane lines of summary.
+const LONG = Array.from({ length: 60 }, (_, i) => `word${String(i + 1).padStart(2, '0')}`).join(' ')
+
 const AGENTS: Record<string, { id: string; project_id: string } & Record<string, unknown>> = {
   'agent-a': {
     id: 'agent-a', project_id: 'p1', project_name: 'spine', session_name: 'hud work', cwd: '/x', branch: 'master',
@@ -31,8 +34,8 @@ const AGENTS: Record<string, { id: string; project_id: string } & Record<string,
     last_progress: 'drafted layout', terminal_app: 'iTerm2', terminal_tab: 'win 1 · tab 3', last_seen: new Date().toISOString(),
   },
   'agent-b': {
-    id: 'agent-b', project_id: 'p2', project_name: 'helm', session_name: 'mail sweep', cwd: '/y', branch: 'main',
-    status: 'online', waiting_reason: null, waiting_since: null, current_task: 'Triage inbox', last_progress: null,
+    id: 'agent-b', project_id: 'p2', project_name: 'helm', session_name: 'mail sweep', cwd: '/home/me/git/helm', branch: 'main',
+    status: 'online', waiting_reason: null, waiting_since: null, current_task: 'Triage inbox', last_progress: LONG,
     terminal_app: 'iTerm2', terminal_tab: 'win 1 · tab 4', last_seen: new Date().toISOString(),
   },
   // Offline: not in the snapshot, only behind /agents/:id.
@@ -69,10 +72,7 @@ function world(on: On, w: World) {
     if (e.argv[0] === 'sh') return ok(`"LSDisplayName"="${w.front}"`)
     if (e.argv[0] === 'osascript') probes++
     if (e.argv[0] === 'osascript') return w.tty ? ok(w.tty) : ok('')
-    if (e.argv[0] === 'ps') {
-      pss++
-      return ok(w.ps)
-    }
+    if (e.argv[0] === 'ps') return ok(w.ps)
     return ok('')
   })
   on('fs.read', (_, e) => {
@@ -95,8 +95,6 @@ function world(on: On, w: World) {
   })
 }
 
-let pss = 0
-
 async function texts($: Engine) {
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   const all = (await ui.findAll({ type: 'Text' })).map(t => t.text).join('\n')
@@ -117,6 +115,8 @@ test('follows the focused tab to its Spine session', async ($, on) => {
   expect(shown).toContain('waiting')
   expect(shown).toContain('needs your go')
   expect(shown).toContain('hud-mock.png')
+  // The session's path closes the pane.
+  expect(shown.split('\n').pop()).toBe('/x')
   expect(shown).not.toContain('inbox.md')
   // The name in lights: a 3-row half-block banner of the session name.
   expect(shown).toContain('█')
@@ -129,15 +129,26 @@ test('follows the focused tab to its Spine session', async ($, on) => {
   shown = await texts($)
   expect(shown).toContain('mail sweep')
   expect(shown).toContain('Triage inbox')
+  expect(shown.split('\n').pop()).toBe('~/git/helm')
+  // A long summary takes three lines, the third ending in an ellipsis.
+  const summary = shown.split('\n').filter(l => l.includes('word'))
+  expect(summary.length).toBe(3)
+  expect(summary[0].startsWith('↳ word01')).toBe(true)
+  expect(summary[2].endsWith('…')).toBe(true)
+  expect(summary.every(l => l.length <= 59)).toBe(true)
   expect(shown).toContain('inbox.md')
   expect(requests).toEqual(['/api/snapshot'])
 
-  // Back to the first tab: its tty is remembered, so no ps.
+  // After a crash the ttys are dealt out again while the old session files
+  // remain: the tab shows the claude running on it now, not the one from before.
   w.tty = '/dev/ttys003'
-  const psBefore = pss
+  await clock.advance(500)
+  expect(await texts($)).toContain('mail sweep')
+
+  // Back to the first session.
+  w.ps = '  202 claude\n'
   await clock.advance(500)
   expect(await texts($)).toContain('hud work')
-  expect(pss).toBe(psBefore)
 
   // A probe younger than 400ms, written by another session, is reused.
   const before = probes

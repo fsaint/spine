@@ -42,8 +42,6 @@ export type FocusCache = {
   targetId: string | null
   /** Why the pane is not following live, e.g. "iTerm2 not frontmost". */
   note: string | null
-  /** tty -> the claude pid and agent seen there, so a revisited tab skips ps. */
-  ttys: Record<string, { pid: string; id: string }>
 }
 
 /** ~/.config/spine/snapshot.json: what the pane draws, from one /api/snapshot. */

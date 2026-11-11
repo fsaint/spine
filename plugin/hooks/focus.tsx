@@ -79,30 +79,23 @@ async function sessionOf($: $, h: string, pid: string): Promise<string | null> {
 }
 
 /**
- * Probes which agent is focused. `ttys` remembers the claude pid behind each
- * tty, so a tab seen before skips ps; the session file still confirms it.
+ * Probes which agent is focused. The tty is resolved through ps every time: a
+ * session file outlives a claude that crashed, and ttys are dealt out again
+ * after a restart, so a remembered tty -> session pairing can name a dead one.
  */
 async function probe($: $, h: string, prev: FocusCache | null, now: number): Promise<FocusCache> {
-  const ttys = { ...(prev?.ttys ?? {}) }
-  const done = (targetId: string | null, note: string | null): FocusCache => ({ probedAt: now, targetId, note, ttys })
+  const done = (targetId: string | null, note: string | null): FocusCache => ({ probedAt: now, targetId, note })
   const front = await sh($, ['sh', '-c', 'lsappinfo info -only name "$(lsappinfo front)"'])
   if (!front || !/"iTerm2"/.test(front)) return done(prev?.targetId ?? null, 'iTerm2 not frontmost')
   const tty = await sh($, ['osascript', '-e', 'tell application "iTerm2" to get tty of current session of current window'])
   const m = tty && /^\/dev\/(ttys\d+)$/.exec(tty)
   if (!m) return done(null, 'no Claude session in this tab')
-  const known = ttys[m[1]]
-  if (known && (await sessionOf($, h, known.pid)) === known.id) return done(known.id, null)
-  delete ttys[m[1]]
   const ps = await sh($, ['ps', '-t', m[1], '-o', 'pid=,comm='])
   for (const line of (ps ?? '').split('\n')) {
     const p = /^\s*(\d+)\s+(.+)$/.exec(line)
     if (!p || !(p[2].trim().split('/').pop() ?? '').startsWith('claude')) continue
     const id = await sessionOf($, h, p[1])
-    if (!id) continue
-    ttys[m[1]] = { pid: p[1], id }
-    const keys = Object.keys(ttys)
-    if (keys.length > 64) delete ttys[keys[0]]
-    return done(id, null)
+    if (id) return done(id, null)
   }
   return done(null, 'no Claude session in this tab')
 }
@@ -266,7 +259,9 @@ export const register: Register = on => {
     const status = a.status === 'waiting' && a.waiting_since ? `waiting ${age(a.waiting_since)}` : a.status
     const color = STATUS_COLOR[a.status] ?? 'subtle'
     const big = bannerLines(bannerName(a), Math.max(10, e.props.bodyColumns - 1)) ?? []
-    const room = Math.max(0, rows - 8 - (big.length ? big.length + 1 : 0))
+    const path = shortPath(a.cwd, homeDir, Math.max(10, e.props.bodyColumns - 1))
+    const progress = a.last_progress ? wrapLines(a.last_progress, Math.max(10, e.props.bodyColumns - 3), 3) : []
+    const room = Math.max(0, rows - 10 - (big.length ? big.length + 1 : 0) - Math.max(0, progress.length - 1))
 
     return (
       <Box flexDirection="column">
@@ -287,7 +282,12 @@ export const register: Register = on => {
         </Text>
         {a.status === 'waiting' && a.waiting_reason && <Text wrap="truncate-end">  {a.waiting_reason}</Text>}
         {a.current_task && <Text wrap="truncate-end">Task: {a.current_task}</Text>}
-        {a.last_progress && <Text dimColor wrap="truncate-end">↳ {a.last_progress}</Text>}
+        {progress.map((line, i) => (
+          <Text dimColor>
+            {i ? '  ' : '↳ '}
+            {line}
+          </Text>
+        ))}
         {f.note && <Text color="warning" wrap="truncate-end">({f.note})</Text>}
         <Text> </Text>
         <Text bold>Artifacts · {a.project_name}</Text>
@@ -297,9 +297,38 @@ export const register: Register = on => {
             {pad(age(x.created_at), 4)} {x.name}
           </Text>
         ))}
+        <Text> </Text>
+        <Text dimColor>{path}</Text>
       </Box>
     )
   })
+}
+
+/** `text` word-wrapped to `columns`, at most `max` lines; the last one ends in … when more was left. */
+export function wrapLines(text: string, columns: number, max: number): string[] {
+  const out: string[] = []
+  let line = ''
+  for (let word of text.split(/\s+/).filter(Boolean)) {
+    const joined = line ? `${line} ${word}` : word
+    if (joined.length <= columns) {
+      line = joined
+      continue
+    }
+    if (line) out.push(line)
+    // A word wider than the pane is broken across lines.
+    for (; word.length > columns; word = word.slice(columns)) out.push(word.slice(0, columns))
+    line = word
+  }
+  if (line) out.push(line)
+  if (out.length <= max) return out
+  const last = out[max - 1]
+  return [...out.slice(0, max - 1), `${last.length >= columns ? last.slice(0, columns - 1).trimEnd() : last}…`]
+}
+
+/** `cwd` with the home folder as ~, cut from the left to fit `columns`: the last folders say the most. */
+export function shortPath(cwd: string, home: string | null, columns: number): string {
+  const p = home && (cwd === home || cwd.startsWith(`${home}/`)) ? `~${cwd.slice(home.length)}` : cwd
+  return p.length > columns ? `…${p.slice(p.length - columns + 1)}` : p
 }
 
 const STATUS_COLOR: Record<string, string> = {
