@@ -88,7 +88,7 @@ The hooks keep local state under `~/.config/spine/`:
 | `sessions/<claude_pid>.json` | Maps a Claude process to its session id, so the MCP server knows which agent it is |
 | `cursors/<session>.json` | The last inbox event this session saw, so prompts only show what's new |
 | `waiting/<session>` | Flag that lets PostToolUse skip the network call unless a permission prompt is pending |
-| `mcp/<session>.json` | The session's connected MCP servers with their tool counts, and its skills by source, for the focus pane |
+| `mcp/<session>.json` | The session's connected MCP servers with their tool counts and tool names, and its skills by source with their names, for the focus pane |
 | `subagents/<session>.json` | Subagents running in this session (from SubagentStart/SubagentStop), and whether Stop reported `delegating`. Entries older than 2h are dropped, in case a subagent dies without a SubagentStop |
 
 ### Focus pane
@@ -116,6 +116,12 @@ Servers set up for the project alone come first, tagged `project`, and the headi
 Under the servers the pane lists that session's skills, counted by where they come from: `Skills · 470`, then one line per source with its count. A plugin's skills go under the plugin's name; the rest under `user` (`~/.claude/skills`), `project` (the project's `.claude/skills`), `built-in`, `claude.ai` (synced skills), `mcp` or `policy`. The project's own come first, with a plugin installed for the project alone tagged `project`, then the largest. The session counts them once a minute from its own context listing, which sends no request. When the pane is short, both lists are cut and end in `+N more`.
 
 Both lists also say what the session has **used**. Each session counts the calls to its MCP servers' tools and the runs of its skills, a subagent's among them, and publishes the counts in the same file. A server that was called shows `×N` after its tool count; under the skill sources a dim line names the skills that ran, most used first: `used: humanizer ×2, commit ×1`. The counts begin when the session loads this version of the plugin and stay through `/reload-plugins`; what a session did before that, or before a restart, is not counted.
+
+Every server and skill source is a row you can press: click it, or give the pane the keyboard and press Enter on it. A pressed row turns from `▸` to `▾` and lists its tools, or its skills, under it in dim text; a second press closes it, and one row is open at a time. A press on `+N more` draws that list in full. The names can run past the pane's height, and then the pane scrolls. Each session publishes the names with its counts in `mcp/<session>.json`, so a session still running an older version of the plugin shows `not listed by that session yet`, as does a server waiting on a sign-in. What is open belongs to the pane you pressed in, not to the session it shows.
+
+Clicks reach the pane only in Claude Code's fullscreen layout (`"tui": "fullscreen"` in settings), in iTerm2 as in any terminal; in the classic layout, give the pane the keyboard instead.
+
+Above the artifacts, **Just used** lists the last five things the session used, newest first, each with the time it began: an MCP tool as `spine · spine_whoami`, a built-in tool by its name (`Bash`), a loaded skill as `skill humanizer`. A session counts each use as the call or load begins and publishes it at its next poll, so it is in the pane within about a second. An opened server names the tools that were called first, each with its count: `render ×2`.
 
 A `/rename` is pushed to Spine at once (`PATCH /agents/self`) instead of waiting for the next prompt. `snapshot.json` is patched as well, so every pane shows the new name straight away.
 

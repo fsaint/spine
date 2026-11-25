@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface as $, Register } from 'claude-code'
 
-import type { Focus, FocusAgent, FocusArtifact, FocusCache, FocusMcp, FocusSkillGroup, FocusSkills, McpCache, SnapshotCache, Uses } from '../types'
+import type { Focus, FocusAgent, FocusArtifact, FocusCache, FocusMcp, FocusSkillGroup, FocusSkills, FocusUse, FocusView, McpCache, SnapshotCache, Uses } from '../types'
 import { bannerLines, bannerName } from './banner'
 import { declareTerminal, registerTerminal } from './terminal'
 
@@ -32,13 +32,19 @@ const MISS_MS = 1000
 const MCP_MS = 10000
 /** A session counts its skills this often: they change only when a plugin or a skill file does. */
 const SKILLS_MS = 60000
-const EMPTY: Focus = { agent: null, artifacts: [], note: null, mcp: [], skills: null, updatedAt: null }
+/** How many uses a session keeps, and how many the pane lists. */
+const RECENT_KEPT = 12
+const RECENT_SHOWN = 5
+const EMPTY: Focus = { agent: null, artifacts: [], note: null, mcp: [], skills: null, recent: [], updatedAt: null }
 
 // Change the tag when Focus's fields change: it declines what an earlier version stored.
-const focus = atom({ plugin: 'spine', key: 'focus' } as const, EMPTY, { shape: 'focus-5' })
+const focus = atom({ plugin: 'spine', key: 'focus' } as const, EMPTY, { shape: 'focus-6' })
 
 // What this session used, kept across reloads of the plugin. Change the tag when Uses's fields change.
 const uses = atom({ plugin: 'spine', key: 'uses' } as const, { mcp: {}, skills: {} } as Uses, { shape: 'uses-1' })
+
+// What the person opened in the pane. Change the tag when FocusView's fields change.
+const view = atom({ plugin: 'spine', key: 'view' } as const, { open: null, allMcp: false, allSkills: false } as FocusView, { shape: 'view-1' })
 
 let probing = false
 let fetching = false
@@ -165,6 +171,16 @@ export function mcpServers(tools: readonly string[]): FocusMcp[] {
   return [...out].map(([name, n]) => (n.other === 0 ? { name, tools: 0, needsAuth: true as const } : { name, tools: n.tools }))
 }
 
+/** Each server's tools by name, without the `mcp__<server>__` prefix, in the order listed. */
+export function mcpTools(tools: readonly string[]): Record<string, string[]> {
+  const out: Record<string, string[]> = {}
+  for (const tool of tools) {
+    const m = /^mcp__(.+?)__(.*)$/.exec(tool)
+    if (m?.[1]) (out[m[1]] ??= []).push(m[2] ?? '')
+  }
+  return out
+}
+
 /** A server's name as the pane shows it: `claude_ai_Seer_Helm` -> `Seer Helm`, `plugin_spine_spine` -> `spine`, `plugin_helm_helm-root` -> `helm-root`. */
 export function mcpLabel(name: string): string {
   const hosted = /^claude_ai_(.+)$/.exec(name)
@@ -179,7 +195,31 @@ export function mcpLabel(name: string): string {
   return rest
 }
 
-export type McpLine = { text: string; isProject: boolean; isOff: boolean }
+/** `name` is the server or group the line stands for; `more` marks the `+N more` line. */
+export type McpLine = { text: string; isProject: boolean; isOff: boolean; name?: string; more?: true }
+
+/** The names listed under an opened row: one wrapped, indented run of at most `max` lines. */
+export function openLines(names: readonly string[] | undefined, columns: number, max: number): string[] {
+  if (!names) return ['  not listed by that session yet']
+  if (!names.length) return ['  none']
+  // A comma stays with its name; a name is never joined to the next.
+  return wrapLines(names.join(', '), Math.max(8, columns - 2), max).map(l => `  ${l.replace(/\u0001/g, ' ')}`)
+}
+
+/** A server's tools as its opened row lists them: those called first, most called first, each with its `×N`. */
+export function toolNames(m: FocusMcp | undefined): string[] | undefined {
+  const used = m?.used ?? {}
+  // \u0001 keeps the count on its name's line; openLines() draws it as a space.
+  return m?.list && [...m.list].sort((a, b) => (used[b] ?? 0) - (used[a] ?? 0)).map(t => (used[t] ? `${t}\u0001×${used[t]}` : t))
+}
+
+/** One use as the pane lists it: `08:03:32  spine · spine_whoami`, `08:03:40  Bash`, `08:04:02  skill humanizer`. */
+export function useLine(u: FocusUse): string {
+  const d = new Date(u.at)
+  const time = [d.getHours(), d.getMinutes(), d.getSeconds()].map(n => String(n).padStart(2, '0')).join(':')
+  const m = u.kind === 'tool' ? /^mcp__(.+?)__(.*)$/.exec(u.name) : null
+  return `${time}  ${u.kind === 'skill' ? `skill ${u.name}` : m?.[1] ? `${mcpLabel(m[1])} · ${m[2]}` : u.name}`
+}
 
 /**
  * One line per server: the name, then the tool counts in one right-aligned column, then a tag.
@@ -203,9 +243,9 @@ export function mcpLines(servers: readonly FocusMcp[], max: number, columns = 80
   const lines = shown.map(m => {
     const label = mcpLabel(m.name)
     const name = label.length > nameWidth ? `${label.slice(0, nameWidth - 1)}…` : label.padEnd(nameWidth)
-    return { text: `${name}  ${count(m).padStart(countWidth)}${after(m)}`, isProject: m.scope === 'project', isOff: !!m.needsAuth }
+    return { text: `${name}  ${count(m).padStart(countWidth)}${after(m)}`, isProject: m.scope === 'project', isOff: !!m.needsAuth, name: m.name }
   })
-  return shown.length === sorted.length ? lines : [...lines, { text: `+${sorted.length - shown.length} more`, isProject: false, isOff: false }]
+  return shown.length === sorted.length ? lines : [...lines, { text: `+${sorted.length - shown.length} more`, isProject: false, isOff: false, more: true as const }]
 }
 
 /** What the pane calls the place a skill comes from, when that is not a plugin. */
@@ -217,13 +257,16 @@ const SKILL_SOURCES: Record<string, string> = { userSettings: 'user', projectSet
  * the project alone, as projectServers() names them. `total` is the session's own count,
  * which is larger than the groups' sum when the listing left some out.
  */
-export function skillGroups(skills: readonly { source: string; pluginName?: string }[], total: number, project: ReadonlySet<string> = new Set()): FocusSkills {
+export function skillGroups(skills: readonly { source: string; pluginName?: string; name?: string }[], total: number, project: ReadonlySet<string> = new Set()): FocusSkills {
   const counts = new Map<string, FocusSkillGroup>()
   for (const s of skills) {
     const name = s.pluginName ?? SKILL_SOURCES[s.source] ?? s.source
     const isProject = s.pluginName ? project.has(`plugin_${toolName(s.pluginName)}_`) : s.source === 'projectSettings'
     const seen = counts.get(name)
-    counts.set(name, { name, count: (seen?.count ?? 0) + 1, scope: isProject ? 'project' : 'global' })
+    // A plugin's skill is listed as `<plugin>:<skill>`; under the plugin's own row the prefix says nothing.
+    const own = s.name === undefined ? undefined : s.pluginName && s.name.startsWith(`${s.pluginName}:`) ? s.name.slice(s.pluginName.length + 1) : s.name
+    const list = own === undefined ? seen?.list : [...(seen?.list ?? []), own]
+    counts.set(name, { name, count: (seen?.count ?? 0) + 1, scope: isProject ? 'project' : 'global', ...(list ? { list } : {}) })
   }
   return { total: Math.max(total, skills.length), groups: [...counts.values()] }
 }
@@ -238,9 +281,9 @@ export function skillLines(skills: FocusSkills | null, max: number, columns = 80
   const nameWidth = Math.min(Math.max(1, ...shown.map(g => g.name.length)), Math.max(4, columns - 2 - countWidth - tagWidth))
   const lines = shown.map(g => {
     const name = g.name.length > nameWidth ? `${g.name.slice(0, nameWidth - 1)}…` : g.name.padEnd(nameWidth)
-    return { text: `${name}  ${String(g.count).padStart(countWidth)}${tag(g) ? `  ${tag(g)}` : ''}`, isProject: g.scope === 'project', isOff: false }
+    return { text: `${name}  ${String(g.count).padStart(countWidth)}${tag(g) ? `  ${tag(g)}` : ''}`, isProject: g.scope === 'project', isOff: false, name: g.name }
   })
-  return shown.length === groups.length ? lines : [...lines, { text: `+${groups.length - shown.length} more`, isProject: false, isOff: false }]
+  return shown.length === groups.length ? lines : [...lines, { text: `+${groups.length - shown.length} more`, isProject: false, isOff: false, more: true as const }]
 }
 
 /** A server's name as its tools spell it: what is not a letter, digit, _ or - becomes _. */
@@ -282,21 +325,35 @@ async function readProjectServers($: $, h: string): Promise<Set<string>> {
   return projectServers(dirs, mcpJson, await readJson<unknown>($, `${h}/.claude.json`), await readJson<unknown>($, `${h}/.claude/plugins/installed_plugins.json`))
 }
 
-type SkillsRead = { list: { source: string; pluginName?: string }[]; total: number }
+type SkillsRead = { list: { source: string; pluginName?: string; name: string }[]; total: number }
 
 /** The session's skills as the context lists them, estimated locally: no request is sent. Null when it lists none. */
 async function readSkills($: $): Promise<SkillsRead | null> {
   try {
     const skills = (await $.session.usage({ breakdown: 'summary' })).context.breakdown?.skills
-    return skills ? { list: skills.skillFrontmatter.map(s => ({ source: s.source, pluginName: s.pluginName })), total: skills.totalSkills } : null
+    return skills ? { list: skills.skillFrontmatter.map(s => ({ source: s.source, pluginName: s.pluginName, name: s.name })), total: skills.totalSkills } : null
   } catch {
     return null
   }
 }
 
-/** Counts one call of an MCP server's tool, or one run of a skill. */
-async function used($: $, kind: keyof Uses, name: string) {
-  await update($, uses, u => ({ ...u, [kind]: { ...u[kind], [name]: (u[kind][name] ?? 0) + 1 } })).catch(() => undefined)
+/** Counts one call of a tool, or one load of a skill, and has the next poll publish it. */
+async function used($: $, kind: FocusUse['kind'], name: string) {
+  try {
+    const at = await $.clock.now()
+    const bump = (counts: Record<string, number> | undefined, key: string) => ({ ...counts, [key]: (counts?.[key] ?? 0) + 1 })
+    const server = kind === 'tool' ? /^mcp__(.+?)__/.exec(name)?.[1] : undefined
+    await update($, uses, u => ({
+      mcp: server ? bump(u.mcp, server) : u.mcp,
+      skills: kind === 'skill' ? bump(u.skills, name) : u.skills,
+      tools: kind === 'tool' ? bump(u.tools, name) : (u.tools ?? {}),
+      recent: [{ at, kind, name }, ...(u.recent ?? [])].slice(0, RECENT_KEPT),
+    }))
+    // Published within one poll, not at the next MCP_MS.
+    mcpAt = undefined
+  } catch {
+    // a use not counted
+  }
 }
 
 /** The skills a session ran, as one wrapped line: `used: humanizer ×2, commit ×1`. */
@@ -312,7 +369,10 @@ async function publishMcp($: $, h: string, now: number) {
   if (!stale(mcpAt, now, MCP_MS)) return
   mcpAt = now
   try {
-    const found = mcpServers((await $.tool.list()).filter(t => t.mcp).map(t => t.name))
+    const tools = (await $.tool.list()).filter(t => t.mcp).map(t => t.name)
+    const byServer = mcpTools(tools)
+    // A server waiting on a sign-in has no tools of its own to name.
+    const found = mcpServers(tools).map(m => (m.needsAuth ? m : { ...m, list: byServer[m.name] ?? [] }))
     if (stale(skillsAt, now, SKILLS_MS)) {
       skillsAt = now
       skillsRead = await readSkills($)
@@ -326,13 +386,17 @@ async function publishMcp($: $, h: string, now: number) {
       project = await readProjectServers($, h)
       projectFor = listed
     }
-    const servers = scoped(found, project).map(m => (u.mcp[m.name] ? { ...m, uses: u.mcp[m.name] } : m))
+    const calls = (m: FocusMcp) => Object.fromEntries((m.list ?? []).flatMap(t => (u.tools?.[`mcp__${m.name}__${t}`] ? [[t, u.tools[`mcp__${m.name}__${t}`]]] : [])))
+    const servers = scoped(found, project).map(m => {
+      const each = calls(m)
+      return u.mcp[m.name] ? { ...m, uses: u.mcp[m.name], ...(Object.keys(each).length ? { used: each } : {}) } : m
+    })
     const ran = Object.entries(u.skills).map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count)
     const groups = skillsRead ? skillGroups(skillsRead.list, skillsRead.total, project) : null
     const skills = ran.length ? { total: groups?.total ?? 0, groups: groups?.groups ?? [], used: ran } : groups
     const id = await $.session.id()
     if (mcpSent === null) await sh($, ['mkdir', '-p', `${h}/.config/spine/mcp`])
-    await $.fs.write(`${h}/.config/spine/mcp/${id}.json`, JSON.stringify({ at: now, servers, skills } satisfies McpCache))
+    await $.fs.write(`${h}/.config/spine/mcp/${id}.json`, JSON.stringify({ at: now, servers, skills, recent: u.recent ?? [] } satisfies McpCache))
     mcpSent = names
   } catch {
     // tried again in MCP_MS
@@ -344,7 +408,7 @@ function compose(f: FocusCache, snap: SnapshotCache | null, own: McpCache | null
   const agent = (id && (snap?.agents.find(a => a.id === id) ?? snap?.extra[id])) || null
   const artifacts = agent && snap ? snap.artifacts.filter(x => x.agent_id && snap.projects[x.agent_id] === agent.project_id).slice(0, 8) : []
   const note = f.note ?? (id && !agent && snap ? 'session not known to Spine' : null)
-  return { agent, artifacts, note, mcp: agent ? (own?.servers ?? []) : [], skills: agent ? (own?.skills ?? null) : null, updatedAt: new Date().toISOString() }
+  return { agent, artifacts, note, mcp: agent ? (own?.servers ?? []) : [], skills: agent ? (own?.skills ?? null) : null, recent: agent ? (own?.recent ?? []) : [], updatedAt: new Date().toISOString() }
 }
 
 async function show($: $, next: Focus) {
@@ -445,13 +509,12 @@ export const register: Register = on => {
 
   // Counting never holds the call up or changes it.
   on('tool.call', ($, e, next) => {
-    const server = /^mcp__(.+?)__/.exec(e.tool)?.[1]
-    if (server) void used($, 'mcp', server)
+    void used($, 'tool', e.tool)
     return next(e)
   })
 
   on('skill.prompt', ($, e, next) => {
-    void used($, 'skills', e.skill)
+    void used($, 'skill', e.skill)
     return next(e)
   })
 
@@ -468,8 +531,9 @@ export const register: Register = on => {
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
-    const { Box, Text } = $.ui.resolve(e)
+    const { Box, Text, Button } = $.ui.resolve(e)
     const f = await read($, focus)
+    const v = await read($, view)
     const a = f.agent
     const rows = Math.max(4, (e.viewport?.rows ?? 24) - 2)
 
@@ -488,14 +552,37 @@ export const register: Register = on => {
     const path = shortPath(a.cwd, homeDir, Math.max(10, e.props.bodyColumns - 1))
     const progress = a.last_progress ? wrapLines(a.last_progress, Math.max(10, e.props.bodyColumns - 3), 3) : []
     // What the rest of the pane takes, with three rows kept for artifacts.
-    const taken = 10 + (big.length ? big.length + 1 : 0) + Math.max(0, progress.length - 1)
+    const recent = f.recent.slice(0, RECENT_SHOWN)
+    const taken = 10 + (big.length ? big.length + 1 : 0) + Math.max(0, progress.length - 1) + (recent.length ? recent.length + 2 : 0)
     // The two lists share what is left: the servers first, the skills at least three lines.
     const width = Math.max(10, e.props.bodyColumns - 1)
     const left = rows - taken - 2 - Math.min(3, f.artifacts.length)
     const groups = f.skills?.groups.length ?? 0
-    const servers = mcpLines(f.mcp, Math.max(3, left - (groups ? Math.min(groups, 3) + 2 : 0)), width)
+    // Two columns of each row go to its ▸. A list opened in full, or a row's names, runs past the
+    // rows counted here: the pane scrolls.
+    const servers = mcpLines(f.mcp, v.allMcp ? f.mcp.length : Math.max(3, left - (groups ? Math.min(groups, 3) + 2 : 0)), width - 2)
     const ran = usedLines(f.skills, width, 2)
-    const skills = skillLines(f.skills, Math.max(3, left - (servers.length ? servers.length + 2 : 0) - 2 - ran.length), width)
+    const skills = skillLines(f.skills, v.allSkills ? groups : Math.max(3, left - (servers.length ? servers.length + 2 : 0) - 2 - ran.length), width - 2)
+    const openRows = Math.max(6, Math.floor(rows / 2))
+    const isOpen = (kind: 'mcp' | 'skills', name: string) => v.open?.kind === kind && v.open.name === name
+    const toggle = (kind: 'mcp' | 'skills', name: string) => () => update($, view, x => ({ ...x, open: x.open?.kind === kind && x.open.name === name ? null : { kind, name } }))
+    const row = (kind: 'mcp' | 'skills', line: McpLine, names: (name: string) => readonly string[] | undefined) => {
+      if (line.more) {
+        return (
+          <Button key={`${kind}:more`} plain dimColor onPress={() => update($, view, x => ({ ...x, [kind === 'mcp' ? 'allMcp' : 'allSkills']: true }))}>
+            {`  ${line.text}`}
+          </Button>
+        )
+      }
+      const name = line.name ?? line.text
+      const open = isOpen(kind, name)
+      return [
+        <Button key={`${kind}:${name}`} plain dimColor={line.isOff} onPress={toggle(kind, name)}>
+          {`${open ? '▾' : '▸'} ${line.text}`}
+        </Button>,
+        ...(open ? openLines(names(name), width, openRows).map(l => <Text dimColor>{l}</Text>) : []),
+      ]
+    }
     const skillRows = skills.length + ran.length
     const notes = [
       [f.mcp.filter(m => m.scope === 'project').length, 'project'],
@@ -529,6 +616,13 @@ export const register: Register = on => {
           </Text>
         ))}
         {f.note && <Text color="warning" wrap="truncate-end">({f.note})</Text>}
+        {recent.length > 0 && <Text> </Text>}
+        {recent.length > 0 && <Text bold>Just used</Text>}
+        {recent.map((u, i) => (
+          <Text wrap="truncate-end" dimColor={i > 0}>
+            {useLine(u)}
+          </Text>
+        ))}
         <Text> </Text>
         <Text bold>Artifacts · {a.project_name}</Text>
         {f.artifacts.length === 0 && <Text dimColor>none yet</Text>}
@@ -544,16 +638,10 @@ export const register: Register = on => {
             {notes.length ? ` (${notes.join(', ')})` : ''}
           </Text>
         )}
-        {servers.map(line => (
-          <Text dimColor={line.isOff} wrap="truncate-end">
-            {line.text}
-          </Text>
-        ))}
+        {servers.flatMap(line => row('mcp', line, name => toolNames(f.mcp.find(m => m.name === name))))}
         {skillRows > 0 && <Text> </Text>}
         {skillRows > 0 && <Text bold>Skills{f.skills?.total ? ` · ${f.skills.total}` : ''}</Text>}
-        {skills.map(line => (
-          <Text wrap="truncate-end">{line.text}</Text>
-        ))}
+        {skills.flatMap(line => row('skills', line, name => f.skills?.groups.find(g => g.name === name)?.list))}
         {ran.map(line => (
           <Text dimColor>{line}</Text>
         ))}

@@ -2,7 +2,7 @@ import { expect, mock, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
-import { mcpLabel, mcpLines, mcpServers, projectServers, scoped, skillGroups, skillLines, usedLines } from './focus'
+import { mcpLabel, mcpLines, mcpServers, mcpTools, openLines, projectServers, scoped, skillGroups, skillLines, toolNames, useLine, usedLines } from './focus'
 
 const PANE = {
   plugin: 'spine',
@@ -103,7 +103,8 @@ function world(on: On, w: World) {
 
 async function texts($: Engine, rows?: number) {
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal', ...(rows ? { viewport: { columns: 160, rows, isFullscreen: true } } : {}) })
-  const all = (await ui.findAll({ type: 'Text' })).map(t => t.text).join('\n')
+  // A server or skill row is a Button; the rest is Text.
+  const all = (await ui.findAll({})).filter(t => t.type === 'Text' || t.type === 'Button').map(t => t.text).join('\n')
   await ui.unmount()
   return all
 }
@@ -225,7 +226,8 @@ test("shows the focused session's MCP servers, published by that session", async
   on('tool.list', () => ({
     value: [tool('Bash', false), tool('mcp__plugin_spine_spine__spine_whoami'), tool('mcp__plugin_spine_spine__spine_inbox'), tool('mcp__claude_ai_Seer_Helm__whoami'), tool('mcp__blender__render'), tool('mcp__plugin_context7_context7__authenticate'), tool('mcp__plugin_context7_context7__complete_authentication')],
   }))
-  const skill = (source: string, pluginName?: string) => ({ name: 'x', source, tokens: 1, ...(pluginName ? { pluginName } : {}) })
+  let n = 0
+  const skill = (source: string, pluginName?: string) => ({ name: pluginName ? `${pluginName}:s${++n}` : `s${++n}`, source, tokens: 1, ...(pluginName ? { pluginName } : {}) })
   on('session.usage', () => ({
     value: { context: { breakdown: { skills: { totalSkills: 7, includedSkills: 6, tokens: 6, skillFrontmatter: [skill('plugin', 'posthog'), skill('userSettings'), skill('plugin', 'posthog'), skill('projectSettings'), skill('built-in'), skill('plugin', 'posthog')] } } } } as never,
   }))
@@ -236,10 +238,10 @@ test("shows the focused session's MCP servers, published by that session", async
 
   // The session wrote its own list where any pane can read it.
   expect(JSON.parse(files['/home/me/.config/spine/mcp/agent-a.json'] ?? '{}').servers).toEqual([
-    { name: 'plugin_spine_spine', tools: 2, scope: 'global' },
-    { name: 'claude_ai_Seer_Helm', tools: 1, scope: 'global' },
+    { name: 'plugin_spine_spine', tools: 2, scope: 'global', list: ['spine_whoami', 'spine_inbox'] },
+    { name: 'claude_ai_Seer_Helm', tools: 1, scope: 'global', list: ['whoami'] },
     // In the project's .mcp.json: the project's own, though user settings name it too.
-    { name: 'blender', tools: 1, scope: 'project' },
+    { name: 'blender', tools: 1, scope: 'project', list: ['render'] },
     // Only its sign-in tools: waiting on authentication.
     { name: 'plugin_context7_context7', tools: 0, needsAuth: true, scope: 'global' },
   ])
@@ -247,16 +249,36 @@ test("shows the focused session's MCP servers, published by that session", async
   const shown = await texts($, 40)
   expect(shown).toContain('MCP servers · 4 (1 project, 1 sign in)')
   // The project's own first, the one to sign in to last; the counts in one column.
-  expect(shown).toContain('blender    1  project\nspine      2\nSeer Helm  1\ncontext7   –  sign in')
+  expect(shown).toContain('▸ blender    1  project\n▸ spine      2\n▸ Seer Helm  1\n▸ context7   –  sign in')
   // The skills under them, by where they come from: the project's own first, then the largest.
   expect(JSON.parse(files['/home/me/.config/spine/mcp/agent-a.json'] ?? '{}').skills.total).toBe(7)
-  expect(shown).toContain('Skills · 7\nproject   1\nposthog   3\nuser      1\nbuilt-in  1')
+  expect(shown).toContain('Skills · 7\n▸ project   1\n▸ posthog   3\n▸ user      1\n▸ built-in  1')
   // A short pane cuts both lists and keeps both headings.
   const short = await texts($)
-  expect(short).toContain('blender  1  project\nspine    2\n+2 more')
-  expect(short).toContain('Skills · 7\nproject  1\nposthog  3\n+2 more')
+  expect(short).toContain('▸ blender  1  project\n▸ spine    2\n  +2 more')
+  expect(short).toContain('Skills · 7\n▸ project  1\n▸ posthog  3\n  +2 more')
   // The path still closes the pane.
   expect(shown.split('\n').pop()).toBe('/x')
+
+  // A press on a server lists its tools under it; a press on a skill source lists its skills and closes the server.
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  const drawn = async () => (await ui.findAll({})).filter(t => t.type === 'Text' || t.type === 'Button').map(t => t.text).join('\n')
+  await ui.press({ key: 'mcp:plugin_spine_spine' })
+  expect(await drawn()).toContain('▾ spine    2\n  spine_whoami, spine_inbox\n  +2 more')
+  await ui.press({ key: 'skills:posthog' })
+  expect(await drawn()).toContain('▸ spine    2\n  +2 more')
+  // A plugin's skills drop its prefix.
+  expect(await drawn()).toContain('▾ posthog  3\n  s1, s3, s6\n  +2 more')
+  // A second press closes it.
+  await ui.press({ key: 'skills:posthog' })
+  expect(await drawn()).not.toContain('s1, s3, s6')
+  // +N more draws the whole list, in a short pane too.
+  await ui.press({ key: 'mcp:more' })
+  expect(await drawn()).toContain('▸ blender    1  project\n▸ spine      2\n▸ Seer Helm  1\n▸ context7   –  sign in')
+  // A server waiting on a sign-in has no tools to name.
+  await ui.press({ key: 'mcp:plugin_context7_context7' })
+  expect(await drawn()).toContain('▾ context7   –  sign in\n  not listed by that session yet')
+  await ui.unmount()
 })
 
 test('a session whose pane is not drawn still publishes its MCP servers', async ($, on) => {
@@ -267,7 +289,7 @@ test('a session whose pane is not drawn still publishes its MCP servers', async 
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   await clock.advance(500)
   await clock.settle()
-  expect(JSON.parse(files['/home/me/.config/spine/mcp/agent-b.json'] ?? '{}').servers).toEqual([{ name: 'blender', tools: 1, scope: 'project' }])
+  expect(JSON.parse(files['/home/me/.config/spine/mcp/agent-b.json'] ?? '{}').servers).toEqual([{ name: 'blender', tools: 1, scope: 'project', list: ['render'] }])
 })
 
 test('MCP names and lines, on their own', () => {
@@ -290,9 +312,16 @@ test('MCP names and lines, on their own', () => {
   // Waiting on a sign-in: last, marked off, no count.
   expect(mcpServers(['mcp__g__authenticate', 'mcp__g__complete_authentication', 'mcp__h__authenticate', 'mcp__h__search'])).toEqual([{ name: 'g', tools: 0, needsAuth: true }, { name: 'h', tools: 2 }])
   expect(mcpLines([{ name: 'g', tools: 0, needsAuth: true }, { name: 'h', tools: 2 }], 5)).toEqual([
-    { text: 'h  2', isProject: false, isOff: false },
-    { text: 'g  –  sign in', isProject: false, isOff: true },
+    { text: 'h  2', isProject: false, isOff: false, name: 'h' },
+    { text: 'g  –  sign in', isProject: false, isOff: true, name: 'g' },
   ])
+  // The tools by server, as an opened row lists them; a tool's own __ stays.
+  expect(mcpTools(['Read', 'mcp__a__x', 'mcp__b__y', 'mcp__a__z__w'])).toEqual({ a: ['x', 'z__w'], b: ['y'] })
+  expect(openLines(['one', 'two', 'three', 'four'], 12, 2)).toEqual(['  one, two,', '  three,…'])
+  expect(openLines([], 12, 2)).toEqual(['  none'])
+  expect(openLines(toolNames({ name: 'a', tools: 3, list: ['x', 'y', 'z'], used: { z: 2 } }), 40, 2)).toEqual(['  z ×2, x, y'])
+  expect(useLine({ at: new Date(2026, 0, 2, 8, 3, 9).getTime(), kind: 'tool', name: 'mcp__claude_ai_Seer_Helm__whoami' })).toBe('08:03:09  Seer Helm · whoami')
+  expect(openLines(undefined, 40, 2)).toEqual(['  not listed by that session yet'])
 
   // Project scope: the project's .mcp.json, its local entry in ~/.claude.json, a plugin installed for it alone.
   const project = projectServers(
@@ -346,13 +375,28 @@ test('counts the calls to each MCP server and the runs of each skill', async ($,
   await clock.settle()
 
   const cache = JSON.parse(files['/home/me/.config/spine/mcp/agent-a.json'] ?? '{}')
-  expect(cache.servers).toEqual([{ name: 'blender', tools: 1, scope: 'project', uses: 2 }, { name: 'plugin_spine_spine', tools: 1, scope: 'global' }])
+  expect(cache.servers).toEqual([{ name: 'blender', tools: 1, scope: 'project', uses: 2, used: { render: 2 }, list: ['render'] }, { name: 'plugin_spine_spine', tools: 1, scope: 'global', list: ['spine_whoami'] }])
   expect(cache.skills.used).toEqual([{ name: 'humanizer', count: 1 }])
   await clock.advance(500)
   const shown = await texts($, 40)
   // The calls in a column of their own, before the tag.
-  expect(shown).toContain('blender  1  ×2  project\nspine    1')
+  expect(shown).toContain('▸ blender  1  ×2  project\n▸ spine    1')
   expect(shown).toContain('Skills\nused: humanizer ×1')
+  // What it just used, newest first, a built-in tool among them.
+  expect(cache.recent.map((u: { name: string }) => u.name)).toEqual(['humanizer', 'Bash', 'mcp__blender__render', 'mcp__blender__render'])
+  expect(shown.replace(/\d\d:\d\d:\d\d  /g, '')).toContain('Just used\nskill humanizer\nBash\nblender · render\nblender · render\n')
+
+  // The next use is in the pane within a poll, not at the next ten-second publish.
+  await $.tool.call({ tool: 'mcp__plugin_spine_spine__spine_whoami' })
+  await clock.advance(500)
+  await clock.settle()
+  await clock.advance(500)
+  expect((await texts($, 40)).replace(/\d\d:\d\d:\d\d  /g, '')).toContain('Just used\nspine · spine_whoami\nskill humanizer')
+  // An opened server names the tools called first, with their counts.
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal', viewport: { columns: 160, rows: 40, isFullscreen: true } })
+  await ui.press({ key: 'mcp:blender' })
+  expect((await ui.findAll({ type: 'Text' })).map(t => t.text)).toContain('  render ×2')
+  await ui.unmount()
 })
 
 test('used skills, on their own', () => {
