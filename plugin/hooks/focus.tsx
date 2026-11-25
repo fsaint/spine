@@ -1,8 +1,9 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface as $, Register } from 'claude-code'
 
-import type { Focus, FocusAgent, FocusArtifact, FocusCache, SnapshotCache } from '../types'
+import type { Focus, FocusAgent, FocusArtifact, FocusCache, FocusMcp, McpCache, SnapshotCache } from '../types'
 import { bannerLines, bannerName } from './banner'
+import { declareTerminal, registerTerminal } from './terminal'
 
 // The focus pane: follows the focused iTerm2 tab and shows its Spine session
 // and the newest artifacts in its project.
@@ -12,6 +13,8 @@ import { bannerLines, bannerName } from './banner'
 // module, so they share two caches under ~/.config/spine/:
 //   focus.json     which agent is focused; reprobed when older than PROBE_MS
 //   snapshot.json  agents and artifacts from /api/snapshot; refreshed every SNAP_MS
+// Each session also publishes its own MCP servers to mcp/<session>.json, drawn
+// or not, since only it can list them and any pane may come to show it.
 // Whoever finds a cache stale refreshes it, the rest just read it. A switch is
 // drawn from snapshot.json, so no request sits between a tab switch and the
 // pane. A session whose pane is not drawn does nothing. Every step fails
@@ -25,15 +28,19 @@ const PROBE_MS = 400
 const SNAP_MS = 4000
 /** ...or after this long when it lacks the focused agent. */
 const MISS_MS = 1000
-const EMPTY: Focus = { agent: null, artifacts: [], note: null, updatedAt: null }
+/** A session publishes its MCP servers this often; servers connect over the first seconds of a session. */
+const MCP_MS = 10000
+const EMPTY: Focus = { agent: null, artifacts: [], note: null, mcp: [], updatedAt: null }
 
 // Change the tag when Focus's fields change: it declines what an earlier version stored.
-const focus = atom({ plugin: 'spine', key: 'focus' } as const, EMPTY, { shape: 'focus-1' })
+const focus = atom({ plugin: 'spine', key: 'focus' } as const, EMPTY, { shape: 'focus-4' })
 
 let probing = false
 let fetching = false
 let config: { url: string; token: string } | null = null
 let homeDir: string | null = null
+let mcpAt: number | undefined
+let mcpSent: string | null = null
 
 async function sh($: $, argv: string[]): Promise<string | null> {
   try {
@@ -130,12 +137,128 @@ async function fetchSnapshot($: $, path: string, targetId: string | null, now: n
   await writeJson($, path, next)
 }
 
-function compose(f: FocusCache, snap: SnapshotCache | null): Focus {
+/** What a server that still needs a sign-in offers in place of its tools. */
+const AUTH_TOOLS = new Set(['authenticate', 'complete_authentication'])
+
+/**
+ * The MCP servers behind a tool list, in the order first seen: `mcp__<server>__<tool>`.
+ * A server is only known by its tools, so one that failed to connect is not listed.
+ * One whose only tools are the sign-in pair is waiting on authentication.
+ */
+export function mcpServers(tools: readonly string[]): FocusMcp[] {
+  const out = new Map<string, { tools: number; other: number }>()
+  for (const tool of tools) {
+    const m = /^mcp__(.+?)__(.*)$/.exec(tool)
+    if (!m?.[1]) continue
+    const seen = out.get(m[1]) ?? { tools: 0, other: 0 }
+    out.set(m[1], { tools: seen.tools + 1, other: seen.other + (AUTH_TOOLS.has(m[2] ?? '') ? 0 : 1) })
+  }
+  return [...out].map(([name, n]) => (n.other === 0 ? { name, tools: 0, needsAuth: true as const } : { name, tools: n.tools }))
+}
+
+/** A server's name as the pane shows it: `claude_ai_Seer_Helm` -> `Seer Helm`, `plugin_spine_spine` -> `spine`, `plugin_helm_helm-root` -> `helm-root`. */
+export function mcpLabel(name: string): string {
+  const hosted = /^claude_ai_(.+)$/.exec(name)
+  if (hosted?.[1]) return hosted[1].replace(/_/g, ' ')
+  const plugin = /^plugin_(.+)$/.exec(name)
+  if (!plugin?.[1]) return name
+  // plugin_<plugin>_<server>: the server is usually named for its plugin, so the plugin is dropped.
+  const rest = plugin[1]
+  for (let i = rest.indexOf('_'); i > 0; i = rest.indexOf('_', i + 1)) {
+    if (rest.slice(i + 1).startsWith(rest.slice(0, i))) return rest.slice(i + 1)
+  }
+  return rest
+}
+
+export type McpLine = { text: string; isProject: boolean; isOff: boolean }
+
+/**
+ * One line per server: the name, then the tool counts in one right-aligned column, then a tag.
+ * The project's own come first and those waiting on a sign-in last. At most `max` lines of
+ * `columns`; the last says how many more there are.
+ */
+export function mcpLines(servers: readonly FocusMcp[], max: number, columns = 80): McpLine[] {
+  const rank = (m: FocusMcp) => (m.needsAuth ? 2 : m.scope === 'project' ? 0 : 1)
+  const sorted = [...servers].sort((a, b) => rank(a) - rank(b))
+  const shown = sorted.length <= max ? sorted : sorted.slice(0, Math.max(0, max - 1))
+  const tag = (m: FocusMcp) => [m.scope === 'project' ? 'project' : '', m.needsAuth ? 'sign in' : ''].filter(Boolean).join(' · ')
+  const count = (m: FocusMcp) => (m.needsAuth ? '–' : String(m.tools))
+  const countWidth = Math.max(0, ...shown.map(m => count(m).length))
+  const tagWidth = Math.max(0, ...shown.map(m => (tag(m) ? tag(m).length + 2 : 0)))
+  // The name column is as wide as the longest name, or what the pane leaves it.
+  const nameWidth = Math.min(Math.max(1, ...shown.map(m => mcpLabel(m.name).length)), Math.max(4, columns - 2 - countWidth - tagWidth))
+  const lines = shown.map(m => {
+    const label = mcpLabel(m.name)
+    const name = label.length > nameWidth ? `${label.slice(0, nameWidth - 1)}…` : label.padEnd(nameWidth)
+    return { text: `${name}  ${count(m).padStart(countWidth)}${tag(m) ? `  ${tag(m)}` : ''}`, isProject: m.scope === 'project', isOff: !!m.needsAuth }
+  })
+  return shown.length === sorted.length ? lines : [...lines, { text: `+${sorted.length - shown.length} more`, isProject: false, isOff: false }]
+}
+
+/** A server's name as its tools spell it: what is not a letter, digit, _ or - becomes _. */
+const toolName = (server: string) => server.replace(/[^a-zA-Z0-9_-]/g, '_')
+
+/**
+ * The servers set up for the projects at `dirs` only, by the names their tools carry.
+ * Three places say so: the project's own `.mcp.json`, the project's entry in
+ * `~/.claude.json` (a server added with local scope), and a plugin installed for
+ * the project alone. Everything else (user settings, user plugins, claude.ai
+ * connectors) follows the user into every project.
+ */
+export function projectServers(dirs: readonly string[], mcpJson: readonly unknown[], claudeJson: unknown, installed: unknown): Set<string> {
+  const out = new Set<string>()
+  const keys = (v: unknown) => (v && typeof v === 'object' ? Object.keys(v as object) : [])
+  const at = (v: unknown, k: string): unknown => (v && typeof v === 'object' ? (v as Record<string, unknown>)[k] : undefined)
+  for (const file of mcpJson) for (const name of keys(at(file, 'mcpServers'))) out.add(toolName(name))
+  for (const dir of dirs) for (const name of keys(at(at(at(claudeJson, 'projects'), dir), 'mcpServers'))) out.add(toolName(name))
+  const plugins = at(installed, 'plugins')
+  for (const id of keys(plugins)) {
+    const entries = at(plugins, id)
+    const here = Array.isArray(entries) && entries.some(e => at(e, 'scope') !== 'user' && dirs.includes(String(at(e, 'projectPath') ?? '')))
+    // plugin_<plugin>_<server>: kept as a prefix, matched in scoped().
+    if (here) out.add(`plugin_${toolName(id.split('@')[0] ?? id)}_`)
+  }
+  return out
+}
+
+/** `servers` with each one's scope, from what projectServers() found. */
+export function scoped(servers: readonly FocusMcp[], project: ReadonlySet<string>): FocusMcp[] {
+  const prefixes = [...project].filter(p => p.startsWith('plugin_') && p.endsWith('_'))
+  return servers.map(m => ({ ...m, scope: project.has(m.name) || prefixes.some(p => m.name.startsWith(p)) ? 'project' : 'global' }))
+}
+
+/** Reads the three config files and answers the project's own servers; an unreadable file counts for nothing. */
+async function readProjectServers($: $, h: string): Promise<Set<string>> {
+  const dirs = [...new Set([await $.session.root().catch(() => ''), await $.session.cwd().catch(() => '')].filter(Boolean))]
+  const mcpJson = await Promise.all(dirs.map(d => readJson<unknown>($, `${d}/.mcp.json`)))
+  return projectServers(dirs, mcpJson, await readJson<unknown>($, `${h}/.claude.json`), await readJson<unknown>($, `${h}/.claude/plugins/installed_plugins.json`))
+}
+
+/** Writes this session's MCP servers where every pane can read them, when they changed. */
+async function publishMcp($: $, h: string, now: number) {
+  if (!stale(mcpAt, now, MCP_MS)) return
+  mcpAt = now
+  try {
+    const found = mcpServers((await $.tool.list()).filter(t => t.mcp).map(t => t.name))
+    const names = JSON.stringify(found)
+    if (names === mcpSent) return
+    // The config files are read only when the servers change: ~/.claude.json is large.
+    const servers = scoped(found, await readProjectServers($, h))
+    const id = await $.session.id()
+    if (mcpSent === null) await sh($, ['mkdir', '-p', `${h}/.config/spine/mcp`])
+    await $.fs.write(`${h}/.config/spine/mcp/${id}.json`, JSON.stringify({ at: now, servers } satisfies McpCache))
+    mcpSent = names
+  } catch {
+    // tried again in MCP_MS
+  }
+}
+
+function compose(f: FocusCache, snap: SnapshotCache | null, mcp: FocusMcp[] = []): Focus {
   const id = f.targetId
   const agent = (id && (snap?.agents.find(a => a.id === id) ?? snap?.extra[id])) || null
   const artifacts = agent && snap ? snap.artifacts.filter(x => x.agent_id && snap.projects[x.agent_id] === agent.project_id).slice(0, 8) : []
   const note = f.note ?? (id && !agent && snap ? 'session not known to Spine' : null)
-  return { agent, artifacts, note, updatedAt: new Date().toISOString() }
+  return { agent, artifacts, note, mcp: agent ? mcp : [], updatedAt: new Date().toISOString() }
 }
 
 async function show($: $, next: Focus) {
@@ -186,13 +309,15 @@ async function poll($: $) {
   if (probing) return
   probing = true
   try {
-    const pane = (await $.ui.panes()).find(p => p.id === PANE)
-    if (!pane?.isPlaced) return
     const h = await home($)
     if (!h) return
+    const now = await $.clock.now()
+    await publishMcp($, h, now)
+    const pane = (await $.ui.panes()).find(p => p.id === PANE)
+    if (!pane?.isPlaced) return
     const focusPath = `${h}/.config/spine/focus.json`
     const snapPath = `${h}/.config/spine/snapshot.json`
-    const now = await $.clock.now()
+    const mcpOf = async (id: string | null) => (id ? ((await readJson<McpCache>($, `${h}/.config/spine/mcp/${id}.json`))?.servers ?? []) : [])
     let f = await readJson<FocusCache>($, focusPath)
     if (!f || stale(f.probedAt, now, PROBE_MS)) {
       f = await probe($, h, f, now)
@@ -200,7 +325,7 @@ async function poll($: $) {
     }
     // Draw from what is cached first; fetch after, off the switch path.
     const snap = await readJson<SnapshotCache>($, snapPath)
-    await show($, compose(f, snap))
+    await show($, compose(f, snap, await mcpOf(f.targetId)))
     const missing = !!f.targetId && !snap?.agents.some(a => a.id === f!.targetId) && !snap?.extra[f.targetId]
     if (!fetching && (!snap || stale(snap.at, now, missing ? MISS_MS : SNAP_MS))) {
       fetching = true
@@ -209,7 +334,7 @@ async function poll($: $) {
         .then(async () => {
           const fresh = await readJson<SnapshotCache>($, snapPath)
           const latest = (await readJson<FocusCache>($, focusPath)) ?? f!
-          await show($, compose(latest, fresh))
+          await show($, compose(latest, fresh, await mcpOf(latest.targetId)))
         })
         .catch(() => undefined)
         .finally(() => {
@@ -222,8 +347,11 @@ async function poll($: $) {
 }
 
 export const register: Register = on => {
+  registerTerminal(on)
+
   on('session.start', async ($, e, next) => {
     await $.command.register({ name: 'spine-focus', description: 'Show the Spine session in the focused iTerm2 tab' })
+    await declareTerminal($).catch(() => undefined)
     void $.ui.open({ id: PANE, title: 'Spine focus' })
     $.clock.every(POLL_MS, () => void poll($))
     return next(e)
@@ -261,7 +389,14 @@ export const register: Register = on => {
     const big = bannerLines(bannerName(a), Math.max(10, e.props.bodyColumns - 1)) ?? []
     const path = shortPath(a.cwd, homeDir, Math.max(10, e.props.bodyColumns - 1))
     const progress = a.last_progress ? wrapLines(a.last_progress, Math.max(10, e.props.bodyColumns - 3), 3) : []
-    const room = Math.max(0, rows - 10 - (big.length ? big.length + 1 : 0) - Math.max(0, progress.length - 1))
+    // What the rest of the pane takes, with three rows kept for artifacts.
+    const taken = 10 + (big.length ? big.length + 1 : 0) + Math.max(0, progress.length - 1)
+    const servers = mcpLines(f.mcp, Math.max(3, rows - taken - 2 - Math.min(3, f.artifacts.length)), Math.max(10, e.props.bodyColumns - 1))
+    const notes = [
+      [f.mcp.filter(m => m.scope === 'project').length, 'project'],
+      [f.mcp.filter(m => m.needsAuth).length, 'sign in'],
+    ].filter(([n]) => n).map(([n, word]) => `${n} ${word}`)
+    const room = Math.max(0, rows - taken - (servers.length ? servers.length + 2 : 0))
 
     return (
       <Box flexDirection="column">
@@ -295,6 +430,18 @@ export const register: Register = on => {
         {f.artifacts.slice(0, room).map(x => (
           <Text wrap="truncate-end" dimColor={x.agent_id !== a.id}>
             {pad(age(x.created_at), 4)} {x.name}
+          </Text>
+        ))}
+        {servers.length > 0 && <Text> </Text>}
+        {servers.length > 0 && (
+          <Text bold>
+            MCP servers · {f.mcp.length}
+            {notes.length ? ` (${notes.join(', ')})` : ''}
+          </Text>
+        )}
+        {servers.map(line => (
+          <Text dimColor={line.isOff} wrap="truncate-end">
+            {line.text}
           </Text>
         ))}
         <Text> </Text>

@@ -88,6 +88,7 @@ The hooks keep local state under `~/.config/spine/`:
 | `sessions/<claude_pid>.json` | Maps a Claude process to its session id, so the MCP server knows which agent it is |
 | `cursors/<session>.json` | The last inbox event this session saw, so prompts only show what's new |
 | `waiting/<session>` | Flag that lets PostToolUse skip the network call unless a permission prompt is pending |
+| `mcp/<session>.json` | The session's connected MCP servers and their tool counts, for the focus pane |
 | `subagents/<session>.json` | Subagents running in this session (from SubagentStart/SubagentStop), and whether Stop reported `delegating`. Entries older than 2h are dropped, in case a subagent dies without a SubagentStop |
 
 ### Focus pane
@@ -106,13 +107,30 @@ Sessions share two caches in `~/.config/spine/`, so the work doesn't grow with t
 - `focus.json` says which agent is focused. Panes poll every 500ms, and the session that finds it older than 400ms probes again. It also remembers the claude pid seen behind each tty, so a tab visited before skips `ps`. The session file still confirms the pid.
 - `snapshot.json` holds the agents, artifacts and agent→project map from one `GET /api/snapshot`. It's refreshed every 4s, or after 1s when it lacks the focused agent. An offline agent is fetched on its own with `/agents/:id`.
 
-A tab switch is drawn from these caches, with no server request in between, so the pane follows within about half a second. A session whose pane isn't drawn does nothing.
+A tab switch is drawn from these caches, with no server request in between, so the pane follows within about half a second. A session whose pane isn't drawn only publishes its MCP servers.
+
+The pane also lists the focused session's **MCP servers**. Only a session can list its own, so each one writes them to `~/.config/spine/mcp/<session>.json` every 10s when they change, and the pane reads the file of the session it shows. The list is taken from the session's tools (`mcp__<server>__<tool>`), so it holds the servers that connected and gave tools. A server that failed to connect or needs sign-in is not listed. Names are shortened (`claude_ai_Seer_Helm` shows as `Seer Helm`, `plugin_spine_spine` as `spine`) and drawn one per line, with the tool counts right-aligned in one column after the names. When the pane is short the list ends in `+N more`, and three rows are kept for artifacts.
+
+Servers set up for the project alone come first, tagged `project`, and the heading counts them: `MCP servers · 12 (2 project, 1 sign in)`. A server that connected but is waiting on authentication gives only its `authenticate` and `complete_authentication` tools; it is drawn last, grayed, with `–` for a count and the tag `sign in`. A server counts as the project's when it is in the project's `.mcp.json`, in the project's entry in `~/.claude.json` (added with local scope), or comes from a plugin installed for that project only. Everything else is global: user settings, user-scope plugins and claude.ai connectors. The session reads those files only when its set of servers changes.
 
 A `/rename` is pushed to Spine at once (`PATCH /agents/self`) instead of waiting for the next prompt. `snapshot.json` is patched as well, so every pane shows the new name straight away.
 
 The pane opens on its own in terminals 144 columns or wider. `/spine-focus` opens it in narrower ones. The first run asks macOS for permission to control iTerm2. Warp and Terminal.app are not followed yet.
 
-Test it with `claude plugin test plugin`; vitest skips `plugin/`, and the build leaves `*.test.tsx` out of the zip.
+### Terminal pane
+
+The same module (`plugin/hooks/terminal.ts`) gives each session a real shell in an iTerm2 split under its tab, where the agent can leave a command for you to run. A Claude Code pane can't hold a terminal, so the split is iTerm2's own: it sits under the whole tab, not inside the focus pane.
+
+- The agent calls `mcp__spine__terminal_paste` with one command line. `/spine-terminal` opens the split by hand.
+- The first use cuts the split from the session's own tab, found by the tty of its `claude` process, so it works while another tab has focus. The split takes a fifth of the tab's height and starts in the session's working directory, and the focus goes back to Claude. Its iTerm2 id is kept in the session's state and reused. If you close the split, the next paste opens a new one.
+- The line is typed at the prompt and **Enter is never pressed**. Nothing runs until you press it. The agent doesn't see the output.
+- A paste first clears the prompt line (ctrl-U), so a second paste replaces a line still waiting there.
+- A command with a newline, a tab or any other control character is refused, as is one over 4000 characters. A newline would run it.
+- A paste is refused while anything other than a shell is in the split's foreground (`ps -t <tty> -o stat=,comm=`). An editor or an ssh session would take the text as keystrokes.
+
+It needs iTerm2 and the same macOS permission to control it as the focus pane.
+
+Test both with `claude plugin test plugin`; vitest skips `plugin/`, and the build leaves `*.test.ts` and `*.test.tsx` out of the zip.
 
 ## Deploying
 

@@ -31,8 +31,23 @@ export type Focus = {
   artifacts: FocusArtifact[]
   /** Why the pane is not following live right now, e.g. "iTerm2 not frontmost". */
   note: string | null
+  /** The MCP servers that session has connected, as it last published them. */
+  mcp: FocusMcp[]
   updatedAt: string | null
 }
+
+/** One connected MCP server, and how many tools it gives the model. */
+export type FocusMcp = {
+  name: string
+  tools: number
+  /** `project`: set up for that session's project only. Absent on a file an earlier version wrote. */
+  scope?: 'project' | 'global'
+  /** Present when the server gives only its sign-in tools: it is waiting on authentication. */
+  needsAuth?: true
+}
+
+/** ~/.config/spine/mcp/<session>.json: a session's own MCP servers, for whichever pane shows it. */
+export type McpCache = { at: number; servers: FocusMcp[] }
 
 /** ~/.config/spine/focus.json: one probe of the focused tab, shared by every session's pane. */
 export type FocusCache = {
@@ -56,8 +71,16 @@ export type SnapshotCache = {
   extra: Record<string, FocusAgent>
 }
 
+/** This session's terminal pane: the iTerm2 split the agent pastes commands into. */
+export type Terminal = {
+  /** iTerm2's id of the split. */
+  id: string
+  /** Its tty, without /dev/: `ttys012`. */
+  tty: string
+}
+
 declare module 'claude-code' {
   interface PluginState {
-    spine: { focus: Shaped<Focus> }
+    spine: { focus: Shaped<Focus>; terminal: Shaped<Terminal | null> }
   }
 }
