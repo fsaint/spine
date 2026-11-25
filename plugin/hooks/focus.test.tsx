@@ -2,7 +2,7 @@ import { expect, mock, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
-import { mcpLabel, mcpLines, mcpServers, projectServers, scoped } from './focus'
+import { mcpLabel, mcpLines, mcpServers, projectServers, scoped, skillGroups, skillLines, usedLines } from './focus'
 
 const PANE = {
   plugin: 'spine',
@@ -101,8 +101,8 @@ function world(on: On, w: World) {
   })
 }
 
-async function texts($: Engine) {
-  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+async function texts($: Engine, rows?: number) {
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal', ...(rows ? { viewport: { columns: 160, rows, isFullscreen: true } } : {}) })
   const all = (await ui.findAll({ type: 'Text' })).map(t => t.text).join('\n')
   await ui.unmount()
   return all
@@ -225,6 +225,10 @@ test("shows the focused session's MCP servers, published by that session", async
   on('tool.list', () => ({
     value: [tool('Bash', false), tool('mcp__plugin_spine_spine__spine_whoami'), tool('mcp__plugin_spine_spine__spine_inbox'), tool('mcp__claude_ai_Seer_Helm__whoami'), tool('mcp__blender__render'), tool('mcp__plugin_context7_context7__authenticate'), tool('mcp__plugin_context7_context7__complete_authentication')],
   }))
+  const skill = (source: string, pluginName?: string) => ({ name: 'x', source, tokens: 1, ...(pluginName ? { pluginName } : {}) })
+  on('session.usage', () => ({
+    value: { context: { breakdown: { skills: { totalSkills: 7, includedSkills: 6, tokens: 6, skillFrontmatter: [skill('plugin', 'posthog'), skill('userSettings'), skill('plugin', 'posthog'), skill('projectSettings'), skill('built-in'), skill('plugin', 'posthog')] } } } } as never,
+  }))
   const clock = mock.clock(on)
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   await clock.advance(500)
@@ -240,10 +244,17 @@ test("shows the focused session's MCP servers, published by that session", async
     { name: 'plugin_context7_context7', tools: 0, needsAuth: true, scope: 'global' },
   ])
   await clock.advance(500)
-  const shown = await texts($)
+  const shown = await texts($, 40)
   expect(shown).toContain('MCP servers · 4 (1 project, 1 sign in)')
   // The project's own first, the one to sign in to last; the counts in one column.
   expect(shown).toContain('blender    1  project\nspine      2\nSeer Helm  1\ncontext7   –  sign in')
+  // The skills under them, by where they come from: the project's own first, then the largest.
+  expect(JSON.parse(files['/home/me/.config/spine/mcp/agent-a.json'] ?? '{}').skills.total).toBe(7)
+  expect(shown).toContain('Skills · 7\nproject   1\nposthog   3\nuser      1\nbuilt-in  1')
+  // A short pane cuts both lists and keeps both headings.
+  const short = await texts($)
+  expect(short).toContain('blender  1  project\nspine    2\n+2 more')
+  expect(short).toContain('Skills · 7\nproject  1\nposthog  3\n+2 more')
   // The path still closes the pane.
   expect(shown.split('\n').pop()).toBe('/x')
 })
@@ -295,4 +306,60 @@ test('MCP names and lines, on their own', () => {
   expect(text(9, scoped(some, project))).toEqual(['c  12  project', 'a   3', 'B   1', 'd   2'])
   // A file an earlier version wrote has no scope: drawn as global.
   expect(mcpLines(some, 9).every(l => !l.isProject)).toBe(true)
+})
+
+test('skill groups and lines, on their own', () => {
+  const some = skillGroups(
+    [{ source: 'plugin', pluginName: 'helm' }, { source: 'syncedSkills' }, { source: 'plugin', pluginName: 'feature-dev' }, { source: 'plugin', pluginName: 'helm' }, { source: 'mcp' }],
+    5,
+    new Set(['plugin_feature-dev_']),
+  )
+  expect(some).toEqual({
+    total: 5,
+    groups: [
+      { name: 'helm', count: 2, scope: 'global' },
+      { name: 'claude.ai', count: 1, scope: 'global' },
+      { name: 'feature-dev', count: 1, scope: 'project' },
+      { name: 'mcp', count: 1, scope: 'global' },
+    ],
+  })
+  expect(skillLines(some, 9).map(l => l.text)).toEqual(['feature-dev  1  project', 'helm         2', 'claude.ai    1', 'mcp          1'])
+  expect(skillLines(some, 3).map(l => l.text)).toEqual(['feature-dev  1  project', 'helm         2', '+2 more'])
+  // The session's count wins when the listing left some out.
+  expect(skillGroups([{ source: 'userSettings' }], 40).total).toBe(40)
+  expect(skillLines(null, 9)).toEqual([])
+})
+
+test('counts the calls to each MCP server and the runs of each skill', async ($, on) => {
+  world(on, { front: 'iTerm2', tty: '/dev/ttys003', ps: '  202 claude\n', sessions: { '202': 'agent-a' } })
+  on('session.id', () => ({ value: 'agent-a' }))
+  on('tool.list', () => ({ value: [{ name: 'mcp__blender__render', description: '', mcp: true }, { name: 'mcp__plugin_spine_spine__spine_whoami', description: '', mcp: true }] }))
+  on('tool.call', () => ({ result: {} }))
+  on('skill.prompt', (_, e) => ({ text: e.text }))
+  const clock = mock.clock(on)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: 'mcp__blender__render' })
+  await $.tool.call({ tool: 'mcp__blender__render' })
+  await $.tool.call({ tool: 'Bash', command: 'ls' })
+  await $.skill.prompt({ skill: 'humanizer', text: 'x' })
+  await clock.advance(500)
+  await clock.settle()
+
+  const cache = JSON.parse(files['/home/me/.config/spine/mcp/agent-a.json'] ?? '{}')
+  expect(cache.servers).toEqual([{ name: 'blender', tools: 1, scope: 'project', uses: 2 }, { name: 'plugin_spine_spine', tools: 1, scope: 'global' }])
+  expect(cache.skills.used).toEqual([{ name: 'humanizer', count: 1 }])
+  await clock.advance(500)
+  const shown = await texts($, 40)
+  // The calls in a column of their own, before the tag.
+  expect(shown).toContain('blender  1  ×2  project\nspine    1')
+  expect(shown).toContain('Skills\nused: humanizer ×1')
+})
+
+test('used skills, on their own', () => {
+  const skills = { total: 3, groups: [], used: [{ name: 'superpowers:brainstorming', count: 2 }, { name: 'humanizer', count: 11 }] }
+  expect(usedLines(skills, 60, 2)).toEqual(['used: superpowers:brainstorming ×2, humanizer ×11'])
+  // A count is not parted from its name.
+  expect(usedLines(skills, 40, 2)).toEqual(['used: superpowers:brainstorming ×2,', 'humanizer ×11'])
+  expect(usedLines({ total: 3, groups: [] }, 60, 2)).toEqual([])
+  expect(mcpLines([{ name: 'a', tools: 3, uses: 12 }, { name: 'bb', tools: 10, scope: 'project' }, { name: 'c', tools: 1, uses: 4 }], 9).map(l => l.text)).toEqual(['bb  10       project', 'a    3  ×12', 'c    1   ×4'])
 })

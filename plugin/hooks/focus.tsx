@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface as $, Register } from 'claude-code'
 
-import type { Focus, FocusAgent, FocusArtifact, FocusCache, FocusMcp, McpCache, SnapshotCache } from '../types'
+import type { Focus, FocusAgent, FocusArtifact, FocusCache, FocusMcp, FocusSkillGroup, FocusSkills, McpCache, SnapshotCache, Uses } from '../types'
 import { bannerLines, bannerName } from './banner'
 import { declareTerminal, registerTerminal } from './terminal'
 
@@ -30,10 +30,15 @@ const SNAP_MS = 4000
 const MISS_MS = 1000
 /** A session publishes its MCP servers this often; servers connect over the first seconds of a session. */
 const MCP_MS = 10000
-const EMPTY: Focus = { agent: null, artifacts: [], note: null, mcp: [], updatedAt: null }
+/** A session counts its skills this often: they change only when a plugin or a skill file does. */
+const SKILLS_MS = 60000
+const EMPTY: Focus = { agent: null, artifacts: [], note: null, mcp: [], skills: null, updatedAt: null }
 
 // Change the tag when Focus's fields change: it declines what an earlier version stored.
-const focus = atom({ plugin: 'spine', key: 'focus' } as const, EMPTY, { shape: 'focus-4' })
+const focus = atom({ plugin: 'spine', key: 'focus' } as const, EMPTY, { shape: 'focus-5' })
+
+// What this session used, kept across reloads of the plugin. Change the tag when Uses's fields change.
+const uses = atom({ plugin: 'spine', key: 'uses' } as const, { mcp: {}, skills: {} } as Uses, { shape: 'uses-1' })
 
 let probing = false
 let fetching = false
@@ -41,6 +46,10 @@ let config: { url: string; token: string } | null = null
 let homeDir: string | null = null
 let mcpAt: number | undefined
 let mcpSent: string | null = null
+let skillsAt: number | undefined
+let skillsRead: SkillsRead | null = null
+let project: Set<string> = new Set()
+let projectFor: string | null = null
 
 async function sh($: $, argv: string[]): Promise<string | null> {
   try {
@@ -184,15 +193,54 @@ export function mcpLines(servers: readonly FocusMcp[], max: number, columns = 80
   const tag = (m: FocusMcp) => [m.scope === 'project' ? 'project' : '', m.needsAuth ? 'sign in' : ''].filter(Boolean).join(' · ')
   const count = (m: FocusMcp) => (m.needsAuth ? '–' : String(m.tools))
   const countWidth = Math.max(0, ...shown.map(m => count(m).length))
-  const tagWidth = Math.max(0, ...shown.map(m => (tag(m) ? tag(m).length + 2 : 0)))
+  // The calls made to it this session, in a column of their own; none when nothing was called.
+  const used = (m: FocusMcp) => (m.uses ? `×${m.uses}` : '')
+  const usedWidth = Math.max(0, ...shown.map(m => used(m).length))
+  const after = (m: FocusMcp) => `${usedWidth ? `  ${used(m).padStart(usedWidth)}` : ''}${tag(m) ? `  ${tag(m)}` : ''}`.trimEnd()
+  const afterWidth = Math.max(0, ...shown.map(m => after(m).length))
   // The name column is as wide as the longest name, or what the pane leaves it.
-  const nameWidth = Math.min(Math.max(1, ...shown.map(m => mcpLabel(m.name).length)), Math.max(4, columns - 2 - countWidth - tagWidth))
+  const nameWidth = Math.min(Math.max(1, ...shown.map(m => mcpLabel(m.name).length)), Math.max(4, columns - 2 - countWidth - afterWidth))
   const lines = shown.map(m => {
     const label = mcpLabel(m.name)
     const name = label.length > nameWidth ? `${label.slice(0, nameWidth - 1)}…` : label.padEnd(nameWidth)
-    return { text: `${name}  ${count(m).padStart(countWidth)}${tag(m) ? `  ${tag(m)}` : ''}`, isProject: m.scope === 'project', isOff: !!m.needsAuth }
+    return { text: `${name}  ${count(m).padStart(countWidth)}${after(m)}`, isProject: m.scope === 'project', isOff: !!m.needsAuth }
   })
   return shown.length === sorted.length ? lines : [...lines, { text: `+${sorted.length - shown.length} more`, isProject: false, isOff: false }]
+}
+
+/** What the pane calls the place a skill comes from, when that is not a plugin. */
+const SKILL_SOURCES: Record<string, string> = { userSettings: 'user', projectSettings: 'project', policySettings: 'policy', syncedSkills: 'claude.ai' }
+
+/**
+ * The session's skills counted by where they come from: each plugin by its name, then
+ * `user`, `project`, `built-in`, `claude.ai`, `mcp`. `project` holds the plugins set up for
+ * the project alone, as projectServers() names them. `total` is the session's own count,
+ * which is larger than the groups' sum when the listing left some out.
+ */
+export function skillGroups(skills: readonly { source: string; pluginName?: string }[], total: number, project: ReadonlySet<string> = new Set()): FocusSkills {
+  const counts = new Map<string, FocusSkillGroup>()
+  for (const s of skills) {
+    const name = s.pluginName ?? SKILL_SOURCES[s.source] ?? s.source
+    const isProject = s.pluginName ? project.has(`plugin_${toolName(s.pluginName)}_`) : s.source === 'projectSettings'
+    const seen = counts.get(name)
+    counts.set(name, { name, count: (seen?.count ?? 0) + 1, scope: isProject ? 'project' : 'global' })
+  }
+  return { total: Math.max(total, skills.length), groups: [...counts.values()] }
+}
+
+/** One line per group of skills, as mcpLines() draws servers: the project's own first, then the largest. */
+export function skillLines(skills: FocusSkills | null, max: number, columns = 80): McpLine[] {
+  const groups = [...(skills?.groups ?? [])].sort((a, b) => Number(b.scope === 'project') - Number(a.scope === 'project') || b.count - a.count)
+  const shown = groups.length <= max ? groups : groups.slice(0, Math.max(0, max - 1))
+  const tag = (g: FocusSkillGroup) => (g.scope === 'project' && g.name !== 'project' ? 'project' : '')
+  const countWidth = Math.max(0, ...shown.map(g => String(g.count).length))
+  const tagWidth = Math.max(0, ...shown.map(g => (tag(g) ? tag(g).length + 2 : 0)))
+  const nameWidth = Math.min(Math.max(1, ...shown.map(g => g.name.length)), Math.max(4, columns - 2 - countWidth - tagWidth))
+  const lines = shown.map(g => {
+    const name = g.name.length > nameWidth ? `${g.name.slice(0, nameWidth - 1)}…` : g.name.padEnd(nameWidth)
+    return { text: `${name}  ${String(g.count).padStart(countWidth)}${tag(g) ? `  ${tag(g)}` : ''}`, isProject: g.scope === 'project', isOff: false }
+  })
+  return shown.length === groups.length ? lines : [...lines, { text: `+${groups.length - shown.length} more`, isProject: false, isOff: false }]
 }
 
 /** A server's name as its tools spell it: what is not a letter, digit, _ or - becomes _. */
@@ -234,31 +282,69 @@ async function readProjectServers($: $, h: string): Promise<Set<string>> {
   return projectServers(dirs, mcpJson, await readJson<unknown>($, `${h}/.claude.json`), await readJson<unknown>($, `${h}/.claude/plugins/installed_plugins.json`))
 }
 
-/** Writes this session's MCP servers where every pane can read them, when they changed. */
+type SkillsRead = { list: { source: string; pluginName?: string }[]; total: number }
+
+/** The session's skills as the context lists them, estimated locally: no request is sent. Null when it lists none. */
+async function readSkills($: $): Promise<SkillsRead | null> {
+  try {
+    const skills = (await $.session.usage({ breakdown: 'summary' })).context.breakdown?.skills
+    return skills ? { list: skills.skillFrontmatter.map(s => ({ source: s.source, pluginName: s.pluginName })), total: skills.totalSkills } : null
+  } catch {
+    return null
+  }
+}
+
+/** Counts one call of an MCP server's tool, or one run of a skill. */
+async function used($: $, kind: keyof Uses, name: string) {
+  await update($, uses, u => ({ ...u, [kind]: { ...u[kind], [name]: (u[kind][name] ?? 0) + 1 } })).catch(() => undefined)
+}
+
+/** The skills a session ran, as one wrapped line: `used: humanizer ×2, commit ×1`. */
+export function usedLines(skills: FocusSkills | null, columns: number, max: number): string[] {
+  const ran = skills?.used ?? []
+  if (!ran.length || max < 1) return []
+  // The count stays with its name across a line break.
+  return wrapLines(`used: ${ran.map(s => `${s.name}\u0001×${s.count}`).join(', ')}`, columns, max).map(l => l.replace(/\u0001/g, ' '))
+}
+
+/** Writes this session's MCP servers and skills where every pane can read them, when they changed. */
 async function publishMcp($: $, h: string, now: number) {
   if (!stale(mcpAt, now, MCP_MS)) return
   mcpAt = now
   try {
     const found = mcpServers((await $.tool.list()).filter(t => t.mcp).map(t => t.name))
-    const names = JSON.stringify(found)
+    if (stale(skillsAt, now, SKILLS_MS)) {
+      skillsAt = now
+      skillsRead = await readSkills($)
+    }
+    const u = await read($, uses)
+    const names = JSON.stringify([found, skillsRead, u])
     if (names === mcpSent) return
-    // The config files are read only when the servers change: ~/.claude.json is large.
-    const servers = scoped(found, await readProjectServers($, h))
+    // The config files are read only when the servers or skills changed: ~/.claude.json is large.
+    const listed = JSON.stringify([found, skillsRead])
+    if (listed !== projectFor) {
+      project = await readProjectServers($, h)
+      projectFor = listed
+    }
+    const servers = scoped(found, project).map(m => (u.mcp[m.name] ? { ...m, uses: u.mcp[m.name] } : m))
+    const ran = Object.entries(u.skills).map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count)
+    const groups = skillsRead ? skillGroups(skillsRead.list, skillsRead.total, project) : null
+    const skills = ran.length ? { total: groups?.total ?? 0, groups: groups?.groups ?? [], used: ran } : groups
     const id = await $.session.id()
     if (mcpSent === null) await sh($, ['mkdir', '-p', `${h}/.config/spine/mcp`])
-    await $.fs.write(`${h}/.config/spine/mcp/${id}.json`, JSON.stringify({ at: now, servers } satisfies McpCache))
+    await $.fs.write(`${h}/.config/spine/mcp/${id}.json`, JSON.stringify({ at: now, servers, skills } satisfies McpCache))
     mcpSent = names
   } catch {
     // tried again in MCP_MS
   }
 }
 
-function compose(f: FocusCache, snap: SnapshotCache | null, mcp: FocusMcp[] = []): Focus {
+function compose(f: FocusCache, snap: SnapshotCache | null, own: McpCache | null = null): Focus {
   const id = f.targetId
   const agent = (id && (snap?.agents.find(a => a.id === id) ?? snap?.extra[id])) || null
   const artifacts = agent && snap ? snap.artifacts.filter(x => x.agent_id && snap.projects[x.agent_id] === agent.project_id).slice(0, 8) : []
   const note = f.note ?? (id && !agent && snap ? 'session not known to Spine' : null)
-  return { agent, artifacts, note, mcp: agent ? mcp : [], updatedAt: new Date().toISOString() }
+  return { agent, artifacts, note, mcp: agent ? (own?.servers ?? []) : [], skills: agent ? (own?.skills ?? null) : null, updatedAt: new Date().toISOString() }
 }
 
 async function show($: $, next: Focus) {
@@ -317,7 +403,7 @@ async function poll($: $) {
     if (!pane?.isPlaced) return
     const focusPath = `${h}/.config/spine/focus.json`
     const snapPath = `${h}/.config/spine/snapshot.json`
-    const mcpOf = async (id: string | null) => (id ? ((await readJson<McpCache>($, `${h}/.config/spine/mcp/${id}.json`))?.servers ?? []) : [])
+    const mcpOf = async (id: string | null) => (id ? await readJson<McpCache>($, `${h}/.config/spine/mcp/${id}.json`) : null)
     let f = await readJson<FocusCache>($, focusPath)
     if (!f || stale(f.probedAt, now, PROBE_MS)) {
       f = await probe($, h, f, now)
@@ -357,6 +443,18 @@ export const register: Register = on => {
     return next(e)
   })
 
+  // Counting never holds the call up or changes it.
+  on('tool.call', ($, e, next) => {
+    const server = /^mcp__(.+?)__/.exec(e.tool)?.[1]
+    if (server) void used($, 'mcp', server)
+    return next(e)
+  })
+
+  on('skill.prompt', ($, e, next) => {
+    void used($, 'skills', e.skill)
+    return next(e)
+  })
+
   on('command.run', { command: 'spine-focus' }, async $ => {
     await $.ui.open({ id: PANE, title: 'Spine focus' })
     return { text: 'Spine focus pane opened.' }
@@ -391,12 +489,19 @@ export const register: Register = on => {
     const progress = a.last_progress ? wrapLines(a.last_progress, Math.max(10, e.props.bodyColumns - 3), 3) : []
     // What the rest of the pane takes, with three rows kept for artifacts.
     const taken = 10 + (big.length ? big.length + 1 : 0) + Math.max(0, progress.length - 1)
-    const servers = mcpLines(f.mcp, Math.max(3, rows - taken - 2 - Math.min(3, f.artifacts.length)), Math.max(10, e.props.bodyColumns - 1))
+    // The two lists share what is left: the servers first, the skills at least three lines.
+    const width = Math.max(10, e.props.bodyColumns - 1)
+    const left = rows - taken - 2 - Math.min(3, f.artifacts.length)
+    const groups = f.skills?.groups.length ?? 0
+    const servers = mcpLines(f.mcp, Math.max(3, left - (groups ? Math.min(groups, 3) + 2 : 0)), width)
+    const ran = usedLines(f.skills, width, 2)
+    const skills = skillLines(f.skills, Math.max(3, left - (servers.length ? servers.length + 2 : 0) - 2 - ran.length), width)
+    const skillRows = skills.length + ran.length
     const notes = [
       [f.mcp.filter(m => m.scope === 'project').length, 'project'],
       [f.mcp.filter(m => m.needsAuth).length, 'sign in'],
     ].filter(([n]) => n).map(([n, word]) => `${n} ${word}`)
-    const room = Math.max(0, rows - taken - (servers.length ? servers.length + 2 : 0))
+    const room = Math.max(0, rows - taken - (servers.length ? servers.length + 2 : 0) - (skillRows ? skillRows + 2 : 0))
 
     return (
       <Box flexDirection="column">
@@ -443,6 +548,14 @@ export const register: Register = on => {
           <Text dimColor={line.isOff} wrap="truncate-end">
             {line.text}
           </Text>
+        ))}
+        {skillRows > 0 && <Text> </Text>}
+        {skillRows > 0 && <Text bold>Skills{f.skills?.total ? ` · ${f.skills.total}` : ''}</Text>}
+        {skills.map(line => (
+          <Text wrap="truncate-end">{line.text}</Text>
+        ))}
+        {ran.map(line => (
+          <Text dimColor>{line}</Text>
         ))}
         <Text> </Text>
         <Text dimColor>{path}</Text>

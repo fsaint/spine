@@ -88,7 +88,7 @@ The hooks keep local state under `~/.config/spine/`:
 | `sessions/<claude_pid>.json` | Maps a Claude process to its session id, so the MCP server knows which agent it is |
 | `cursors/<session>.json` | The last inbox event this session saw, so prompts only show what's new |
 | `waiting/<session>` | Flag that lets PostToolUse skip the network call unless a permission prompt is pending |
-| `mcp/<session>.json` | The session's connected MCP servers and their tool counts, for the focus pane |
+| `mcp/<session>.json` | The session's connected MCP servers with their tool counts, and its skills by source, for the focus pane |
 | `subagents/<session>.json` | Subagents running in this session (from SubagentStart/SubagentStop), and whether Stop reported `delegating`. Entries older than 2h are dropped, in case a subagent dies without a SubagentStop |
 
 ### Focus pane
@@ -112,6 +112,10 @@ A tab switch is drawn from these caches, with no server request in between, so t
 The pane also lists the focused session's **MCP servers**. Only a session can list its own, so each one writes them to `~/.config/spine/mcp/<session>.json` every 10s when they change, and the pane reads the file of the session it shows. The list is taken from the session's tools (`mcp__<server>__<tool>`), so it holds the servers that connected and gave tools. A server that failed to connect or needs sign-in is not listed. Names are shortened (`claude_ai_Seer_Helm` shows as `Seer Helm`, `plugin_spine_spine` as `spine`) and drawn one per line, with the tool counts right-aligned in one column after the names. When the pane is short the list ends in `+N more`, and three rows are kept for artifacts.
 
 Servers set up for the project alone come first, tagged `project`, and the heading counts them: `MCP servers · 12 (2 project, 1 sign in)`. A server that connected but is waiting on authentication gives only its `authenticate` and `complete_authentication` tools; it is drawn last, grayed, with `–` for a count and the tag `sign in`. A server counts as the project's when it is in the project's `.mcp.json`, in the project's entry in `~/.claude.json` (added with local scope), or comes from a plugin installed for that project only. Everything else is global: user settings, user-scope plugins and claude.ai connectors. The session reads those files only when its set of servers changes.
+
+Under the servers the pane lists that session's skills, counted by where they come from: `Skills · 470`, then one line per source with its count. A plugin's skills go under the plugin's name; the rest under `user` (`~/.claude/skills`), `project` (the project's `.claude/skills`), `built-in`, `claude.ai` (synced skills), `mcp` or `policy`. The project's own come first, with a plugin installed for the project alone tagged `project`, then the largest. The session counts them once a minute from its own context listing, which sends no request. When the pane is short, both lists are cut and end in `+N more`.
+
+Both lists also say what the session has **used**. Each session counts the calls to its MCP servers' tools and the runs of its skills, a subagent's among them, and publishes the counts in the same file. A server that was called shows `×N` after its tool count; under the skill sources a dim line names the skills that ran, most used first: `used: humanizer ×2, commit ×1`. The counts begin when the session loads this version of the plugin and stay through `/reload-plugins`; what a session did before that, or before a restart, is not counted.
 
 A `/rename` is pushed to Spine at once (`PATCH /agents/self`) instead of waiting for the next prompt. `snapshot.json` is patched as well, so every pane shows the new name straight away.
 

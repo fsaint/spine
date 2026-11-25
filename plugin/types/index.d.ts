@@ -33,6 +33,8 @@ export type Focus = {
   note: string | null
   /** The MCP servers that session has connected, as it last published them. */
   mcp: FocusMcp[]
+  /** The skills that session has, grouped by where they come from; null until it publishes them. */
+  skills: FocusSkills | null
   updatedAt: string | null
 }
 
@@ -42,12 +44,33 @@ export type FocusMcp = {
   tools: number
   /** `project`: set up for that session's project only. Absent on a file an earlier version wrote. */
   scope?: 'project' | 'global'
+  /** How many times its tools were called in that session, when any were. */
+  uses?: number
   /** Present when the server gives only its sign-in tools: it is waiting on authentication. */
   needsAuth?: true
 }
 
-/** ~/.config/spine/mcp/<session>.json: a session's own MCP servers, for whichever pane shows it. */
-export type McpCache = { at: number; servers: FocusMcp[] }
+/** A session's skills: how many in all, and how many from each place. */
+export type FocusSkills = {
+  total: number
+  groups: FocusSkillGroup[]
+  /** The skills that session ran, most used first; absent when none. */
+  used?: { name: string; count: number }[]
+}
+
+/** What a session has used since this plugin began counting: calls per MCP server, runs per skill. */
+export type Uses = { mcp: Record<string, number>; skills: Record<string, number> }
+
+/** The skills from one place: a plugin by its name, or `user`, `project`, `built-in`, `claude.ai`, `mcp`, `policy`. */
+export type FocusSkillGroup = {
+  name: string
+  count: number
+  /** `project`: the project's own skills, or a plugin installed for that project only. */
+  scope?: 'project' | 'global'
+}
+
+/** ~/.config/spine/mcp/<session>.json: a session's own MCP servers and skills, for whichever pane shows it. */
+export type McpCache = { at: number; servers: FocusMcp[]; skills?: FocusSkills | null }
 
 /** ~/.config/spine/focus.json: one probe of the focused tab, shared by every session's pane. */
 export type FocusCache = {
@@ -81,6 +104,6 @@ export type Terminal = {
 
 declare module 'claude-code' {
   interface PluginState {
-    spine: { focus: Shaped<Focus>; terminal: Shaped<Terminal | null> }
+    spine: { focus: Shaped<Focus>; terminal: Shaped<Terminal | null>; uses: Shaped<Uses> }
   }
 }
