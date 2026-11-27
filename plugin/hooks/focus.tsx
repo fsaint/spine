@@ -57,6 +57,8 @@ let mcpSent: string | null = null
 let skillsAt: number | undefined
 let skillsRead: SkillsRead | null = null
 let scopes: Map<string, ScopeInfo> = new Map()
+/** The servers turned off for the session's project, by the names /mcp lists them under. */
+let offHere: string[] = []
 /** What the scopes were read for: the servers, skills and directories listed, and the last move's stamp. */
 let scopesFor: string | null = null
 
@@ -243,11 +245,11 @@ export function inFilter(scope: Scope | undefined, filter: ScopeFilter): boolean
  * of `columns`; the last says how many more there are.
  */
 export function mcpLines(servers: readonly FocusMcp[], max: number, columns = 80): McpLine[] {
-  const rank = (m: FocusMcp) => (m.needsAuth ? SCOPE_RANK.length + 1 : rankOf(m.scope))
+  const rank = (m: FocusMcp) => (m.off ? SCOPE_RANK.length + 2 : m.needsAuth ? SCOPE_RANK.length + 1 : rankOf(m.scope))
   const sorted = [...servers].sort((a, b) => rank(a) - rank(b))
   const shown = sorted.length <= max ? sorted : sorted.slice(0, Math.max(0, max - 1))
-  const tag = (m: FocusMcp) => [scopeTag(m.scope), m.needsAuth ? 'sign in' : ''].filter(Boolean).join(' · ')
-  const count = (m: FocusMcp) => (m.needsAuth ? '–' : String(m.tools))
+  const tag = (m: FocusMcp) => [scopeTag(m.scope), m.off ? 'off here' : m.needsAuth ? 'sign in' : ''].filter(Boolean).join(' · ')
+  const count = (m: FocusMcp) => (m.needsAuth || m.off ? '–' : String(m.tools))
   const countWidth = Math.max(0, ...shown.map(m => count(m).length))
   // The calls made to it this session, in a column of their own; none when nothing was called.
   const used = (m: FocusMcp) => (m.uses ? `×${m.uses}` : '')
@@ -259,7 +261,7 @@ export function mcpLines(servers: readonly FocusMcp[], max: number, columns = 80
   const lines = shown.map(m => {
     const label = mcpLabel(m.name)
     const name = label.length > nameWidth ? `${label.slice(0, nameWidth - 1)}…` : label.padEnd(nameWidth)
-    return { text: `${name}  ${count(m).padStart(countWidth)}${after(m)}`, isProject: HERE.has(m.scope ?? 'global'), isOff: !!m.needsAuth, name: m.name }
+    return { text: `${name}  ${count(m).padStart(countWidth)}${after(m)}`, isProject: HERE.has(m.scope ?? 'global'), isOff: !!m.needsAuth || !!m.off, name: m.name }
   })
   return shown.length === sorted.length ? lines : [...lines, { text: `+${sorted.length - shown.length} more`, isProject: false, isOff: false, more: true as const }]
 }
@@ -355,9 +357,89 @@ async function sessionDirs($: $): Promise<string[]> {
 }
 
 /** Reads the three config files and answers each server's scope; an unreadable file counts for nothing. */
-async function readScopes($: $, h: string, dirs: readonly string[]): Promise<Map<string, ScopeInfo>> {
+async function readScopes($: $, h: string, dirs: readonly string[]): Promise<{ scopes: Map<string, ScopeInfo>; off: string[] }> {
   const mcpJson = await Promise.all(dirs.map(d => readJson<unknown>($, `${d}/.mcp.json`)))
-  return serverScopes(dirs, mcpJson, await readJson<unknown>($, `${h}/.claude.json`), await readJson<unknown>($, `${h}/.claude/plugins/installed_plugins.json`))
+  const claudeJson = await readJson<unknown>($, `${h}/.claude.json`)
+  const scopes = serverScopes(dirs, mcpJson, claudeJson, await readJson<unknown>($, `${h}/.claude/plugins/installed_plugins.json`))
+  return { scopes, off: disabledHere(dirs, claudeJson) }
+}
+
+/** A claude.ai connector's name as /mcp lists it, from the name its tools carry: `claude_ai_Seer_Helm` → `claude.ai Seer Helm`. */
+export function connectorName(server: string): string | undefined {
+  return server.startsWith('claude_ai_') ? `claude.ai ${server.slice('claude_ai_'.length).replace(/_/g, ' ')}` : undefined
+}
+
+/** The servers /mcp turned off for the projects at `dirs`: `disabledMcpServers` in their entries of ~/.claude.json. */
+export function disabledHere(dirs: readonly string[], claudeJson: unknown): string[] {
+  const out = new Set<string>()
+  for (const dir of dirs) {
+    const list = at(at(at(claudeJson, 'projects'), dir), 'disabledMcpServers')
+    if (Array.isArray(list)) for (const name of list) if (typeof name === 'string') out.add(name)
+  }
+  return [...out]
+}
+
+/**
+ * `servers` with each claude.ai connector's /mcp name, and a row for each connector turned
+ * off for the project: off, it gives no tools, so the session's tool list can't show it.
+ */
+export function withConnectors(servers: readonly FocusMcp[], off: readonly string[]): FocusMcp[] {
+  // One turned off while this session runs stays connected here until it restarts: off all the same.
+  const named = servers.map(m => {
+    const display = connectorName(m.name)
+    return display ? { ...m, display, ...(off.includes(display) ? { off: true as const } : {}) } : m
+  })
+  const connected = new Set(named.map(m => m.name))
+  const offRows = off
+    .filter(d => d.startsWith('claude.ai ') && !connected.has(toolName(d)))
+    .map(d => ({ name: toolName(d), tools: 0, scope: 'claude.ai' as const, display: d, off: true as const }))
+  return [...named, ...offRows]
+}
+
+/**
+ * ~/.claude.json with `display` turned off (or back on) for the project at `dir`, as /mcp
+ * does it: the name in or out of that project's `disabledMcpServers`. Nothing else changes.
+ * Null when the file has no entry for that project.
+ */
+export function withConnectorOff(claudeJson: unknown, dir: string, display: string, isOff: boolean): Record<string, unknown> | null {
+  const project = at(at(claudeJson, 'projects'), dir)
+  if (!project || typeof project !== 'object') return null
+  const was = at(project, 'disabledMcpServers')
+  const list = (Array.isArray(was) ? was : []).filter(n => n !== display)
+  const next = { ...(project as Record<string, unknown>), disabledMcpServers: isOff ? [...list, display] : list }
+  const root = claudeJson as Record<string, unknown>
+  return { ...root, projects: { ...(root.projects as Record<string, unknown>), [dir]: next } }
+}
+
+/**
+ * Turns a claude.ai connector off or on for the session's project, and says how it went.
+ * The CLI has no command for it, so the file is written here: read just before, only
+ * `disabledMcpServers` changed, and put in place with one rename. The text is read twice
+ * around the change and the write skipped when Claude Code wrote it between: tried again.
+ */
+async function toggleConnector($: $, display: string, dirs: readonly string[], isOff: boolean): Promise<string> {
+  try {
+    const h = await home($)
+    const root = dirs[0]
+    if (!h || !root) return "can't tell which project this session is in"
+    const path = `${h}/.claude.json`
+    for (let i = 0; i < 3; i++) {
+      const text = await $.fs.read(path)
+      const next = withConnectorOff(JSON.parse(text), root, display, isOff)
+      if (!next) return `no entry for ${root} in ~/.claude.json`
+      if ((await $.fs.read(path)) !== text) continue
+      await $.fs.write(`${path}.spine-tmp`, JSON.stringify(next, null, 2))
+      const r = await $.process.run(['mv', '-f', `${path}.spine-tmp`, path], { timeoutMs: 5000 })
+      if (r.exitCode !== 0) return `failed: ${(r.stderr || r.stdout).trim().split('\n')[0] || `exit ${r.exitCode}`}`
+      await writeJson($, scopesStamp(h), { at: await $.clock.now() })
+      scopesFor = null
+      mcpAt = undefined
+      return isOff ? 'off here; new sessions in this project skip it (or /mcp now)' : 'on here; new sessions in this project load it (or /mcp now)'
+    }
+    return 'failed: ~/.claude.json kept changing; try again'
+  } catch (err) {
+    return `failed: ${err instanceof Error ? err.message : String(err)}`
+  }
 }
 
 /** The scopes a server or a skill can be moved between from the pane. */
@@ -521,11 +603,13 @@ async function publishMcp($: $, h: string, now: number) {
     // The config files are read only when the servers or skills changed, or a move did: ~/.claude.json is large.
     const listed = JSON.stringify([found, skillsRead, dirs, movedAt])
     if (listed !== scopesFor) {
-      scopes = await readScopes($, h, dirs)
+      const read = await readScopes($, h, dirs)
+      scopes = read.scopes
+      offHere = read.off
       scopesFor = listed
     }
     const calls = (m: FocusMcp) => Object.fromEntries((m.list ?? []).flatMap(t => (u.tools?.[`mcp__${m.name}__${t}`] ? [[t, u.tools[`mcp__${m.name}__${t}`]]] : [])))
-    const servers = scoped(found, scopes).map(m => {
+    const servers = withConnectors(scoped(found, scopes), offHere).map(m => {
       const each = calls(m)
       return u.mcp[m.name] ? { ...m, uses: u.mcp[m.name], ...(Object.keys(each).length ? { used: each } : {}) } : m
     })
@@ -727,12 +811,27 @@ export const register: Register = on => {
         ...(armed && warn ? [<Text color="warning">{'  its env or headers would go into .mcp.json, which is usually committed'}</Text>] : []),
       ]
     }
-    const movedLine = (row: string) => (v.moved?.row === row ? [<Text color={/^(re)?moved/.test(v.moved.text) ? 'success' : /^(moving|removing) /.test(v.moved.text) && v.moved.text.endsWith('…') ? 'subtle' : 'warning'}>{`  ${v.moved.text}`}</Text>] : [])
+    const movedLine = (row: string) => (v.moved?.row === row ? [<Text color={/^((re)?moved|o(n|ff) here)/.test(v.moved.text) ? 'success' : v.moved.text.endsWith('…') ? 'subtle' : 'warning'}>{`  ${v.moved.text}`}</Text>] : [])
     const opened = (kind: 'mcp' | 'skills', name: string, names: readonly string[] | undefined) => {
       const row = `${kind}:${name}`
       if (kind === 'mcp') {
         const m = f.mcp.find(x => x.name === name)
         const to = m?.key ? moveTargets('mcp', m.scope) : []
+        if (m?.display) {
+          // A claude.ai connector: on or off for this project, as /mcp toggles it. One press; another undoes it.
+          const press = async () => {
+            await update($, view, x => ({ ...x, confirm: null, moved: { row, text: `turning ${m.display} ${m.off ? 'on' : 'off'}…` } }))
+            const text = await toggleConnector($, m.display!, f.dirs, !m.off)
+            await update($, view, x => ({ ...x, moved: { row, text } }))
+          }
+          return [
+            <Button key={`toggle:${name}`} plain dimColor onPress={press}>
+              {m.off ? '  on here' : '  off here'}
+            </Button>,
+            ...movedLine(row),
+            ...(m.off ? [<Text dimColor>{"  off for this project: new sessions here don't load it"}</Text>] : openLines(names, width, openRows).map(l => <Text dimColor>{l}</Text>)),
+          ]
+        }
         // The moves first, under the row: a long list of tools would push them out of sight.
         return [
           ...to.flatMap(t => moveButton(row, { kind, name: m!.key!, from: m!.scope!, to: t }, `  move to ${t}`, t === 'project' && !!m!.secrets)),
@@ -777,6 +876,7 @@ export const register: Register = on => {
       [f.mcp.filter(m => m.scope === 'local').length, 'local'],
       [f.mcp.filter(m => m.scope === 'project').length, 'project'],
       [f.mcp.filter(m => m.needsAuth).length, 'sign in'],
+      [f.mcp.filter(m => m.off).length, 'off here'],
     ]
     const noted = notes
       .filter(([n]) => n)

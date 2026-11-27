@@ -61,6 +61,10 @@ export type FocusMcp = {
   key?: string
   /** Its config sets `env` or `headers`: moving it into a committed `.mcp.json` would share them. */
   secrets?: true
+  /** A claude.ai connector's name as /mcp lists it (`claude.ai Seer Helm`): what turns it off for one project. */
+  display?: string
+  /** Turned off for that session's project (`disabledMcpServers` in ~/.claude.json), so not connected there. */
+  off?: true
   /** How many times its tools were called in that session, when any were. */
   uses?: number
   /** Present when the server gives only its sign-in tools: it is waiting on authentication. */

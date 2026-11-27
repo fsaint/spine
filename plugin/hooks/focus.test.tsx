@@ -2,7 +2,7 @@ import { expect, mock, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
-import { inFilter, mcpLabel, mcpLines, mcpServers, mcpTools, moveCommands, moveTargets, openLines, scoped, serverScopes, skillGroups, skillLines, toolNames, useLine, usedLines } from './focus'
+import { connectorName, disabledHere, inFilter, mcpLabel, withConnectorOff, withConnectors, mcpLines, mcpServers, mcpTools, moveCommands, moveTargets, openLines, scoped, serverScopes, skillGroups, skillLines, toolNames, useLine, usedLines } from './focus'
 
 const PANE = {
   plugin: 'spine',
@@ -19,7 +19,7 @@ const PANE = {
 } as const
 
 
-type World = { front: string; tty: string | null; ps: string; sessions: Record<string, string>; placed?: boolean }
+type World = { front: string; tty: string | null; ps: string; sessions: Record<string, string>; placed?: boolean; claudeJson?: unknown }
 
 const files: Record<string, string> = {}
 let probes = 0
@@ -87,7 +87,7 @@ function world(on: On, w: World) {
   on('session.root', () => ({ value: '/work/app' }))
   on('fs.read', (_, e) => {
     if (e.path === '/work/app/.mcp.json') return { value: JSON.stringify({ mcpServers: { blender: {} } }) }
-    if (e.path === '/home/me/.claude.json') return { value: JSON.stringify({ mcpServers: { blender: {} }, projects: { '/other': { mcpServers: { 'plugin_spine_spine': {} } } } }) }
+    if (e.path === '/home/me/.claude.json') return { value: JSON.stringify(w.claudeJson ?? { mcpServers: { blender: {} }, projects: { '/other': { mcpServers: { 'plugin_spine_spine': {} } } } }) }
     if (e.path === '/home/me/.config/spine/config.json') return { value: JSON.stringify({ url: 'https://spine.test', token: 't' }) }
     if (files[e.path]) return { value: files[e.path] }
     const m = /sessions\/(\d+)\.json$/.exec(e.path)
@@ -245,7 +245,7 @@ test("shows the focused session's MCP servers, published by that session", async
   // The session wrote its own list where any pane can read it.
   expect(JSON.parse(files['/home/me/.config/spine/mcp/agent-a.json'] ?? '{}').servers).toEqual([
     { name: 'plugin_spine_spine', tools: 2, scope: 'plugin', list: ['spine_whoami', 'spine_inbox'] },
-    { name: 'claude_ai_Seer_Helm', tools: 1, scope: 'claude.ai', list: ['whoami'] },
+    { name: 'claude_ai_Seer_Helm', tools: 1, scope: 'claude.ai', display: 'claude.ai Seer Helm', list: ['whoami'] },
     // In the project's .mcp.json: the project's own, though user settings name it too. Its key moves it.
     { name: 'blender', tools: 1, scope: 'project', key: 'blender', list: ['render'] },
     // Only its sign-in tools: waiting on authentication.
@@ -552,5 +552,64 @@ test('a move takes two presses, then runs the CLI and says so', async ($, on) =>
   await clock.settle()
   expect(ran).toEqual([{ argv: ['/usr/bin/trash', '/home/me/.claude/skills/humanizer'], cwd: '/work/app' }])
   expect(await drawn()).toContain('  removed; its folder is in the Trash')
+  await ui.unmount()
+})
+
+test('claude.ai connectors, off and on for one project, on their own', () => {
+  expect(connectorName('claude_ai_Seer_Helm')).toBe('claude.ai Seer Helm')
+  expect(connectorName('claude_ai_helm-root')).toBe('claude.ai helm-root')
+  expect(connectorName('playwright')).toBeUndefined()
+  const claudeJson = { projects: { '/w': { disabledMcpServers: ['claude.ai Gmail', 'notion', 'claude.ai Seer Helm'] }, '/other': { disabledMcpServers: ['claude.ai X'] } } }
+  expect(disabledHere(['/w'], claudeJson)).toEqual(['claude.ai Gmail', 'notion', 'claude.ai Seer Helm'])
+  expect(disabledHere(['/nowhere'], claudeJson)).toEqual([])
+  // Off and not connected: a row of its own. Off but still connected (turned off while running): marked off. Not a connector: no row.
+  expect(withConnectors([{ name: 'claude_ai_Seer_Helm', tools: 3, scope: 'claude.ai' }, { name: 'claude_ai_ORM', tools: 2, scope: 'claude.ai' }], disabledHere(['/w'], claudeJson))).toEqual([
+    { name: 'claude_ai_Seer_Helm', tools: 3, scope: 'claude.ai', display: 'claude.ai Seer Helm', off: true },
+    { name: 'claude_ai_ORM', tools: 2, scope: 'claude.ai', display: 'claude.ai ORM' },
+    { name: 'claude_ai_Gmail', tools: 0, scope: 'claude.ai', display: 'claude.ai Gmail', off: true },
+  ])
+  // Off rows last, dim, no count.
+  expect(mcpLines([{ name: 'claude_ai_Gmail', tools: 0, scope: 'claude.ai', off: true }, { name: 'a', tools: 1, scope: 'user' }], 9)).toEqual([
+    { text: 'a      1  user', isProject: false, isOff: false, name: 'a' },
+    { text: 'Gmail  –  claude.ai · off here', isProject: false, isOff: true, name: 'claude_ai_Gmail' },
+  ])
+  // Toggling changes only that project's list, and keeps everything else in the file.
+  const file = { numStartups: 3, projects: { '/w': { allowedTools: ['x'], disabledMcpServers: ['notion'] }, '/other': { a: 1 } } }
+  expect(withConnectorOff(file, '/w', 'claude.ai ORM', true)).toEqual({ numStartups: 3, projects: { '/w': { allowedTools: ['x'], disabledMcpServers: ['notion', 'claude.ai ORM'] }, '/other': { a: 1 } } })
+  expect(withConnectorOff(withConnectorOff(file, '/w', 'claude.ai ORM', true), '/w', 'claude.ai ORM', false)).toEqual(file)
+  // Twice off is once off.
+  expect(withConnectorOff(withConnectorOff(file, '/w', 'claude.ai ORM', true), '/w', 'claude.ai ORM', true)?.projects).toEqual({ '/w': { allowedTools: ['x'], disabledMcpServers: ['notion', 'claude.ai ORM'] }, '/other': { a: 1 } })
+  expect(withConnectorOff(file, '/nowhere', 'claude.ai ORM', true)).toBeNull()
+})
+
+test('off here writes the project entry of ~/.claude.json, and on here takes it back', async ($, on) => {
+  const claudeJson = { numStartups: 3, projects: { '/work/app': { allowedTools: [], disabledMcpServers: ['claude.ai Gmail'] } } }
+  world(on, { front: 'iTerm2', tty: '/dev/ttys003', ps: '  202 claude\n', sessions: { '202': 'agent-a' }, claudeJson })
+  on('session.id', () => ({ value: 'agent-a' }))
+  on('tool.list', () => ({ value: [{ name: 'mcp__claude_ai_ORM__search', description: '', mcp: true }] }))
+  const clock = mock.clock(on)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await clock.advance(500); await clock.settle(); await clock.advance(500); await clock.settle()
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal', viewport: { columns: 160, rows: 40, isFullscreen: true } })
+  const drawn = async () => (await ui.findAll({})).filter(t => t.type === 'Text' || t.type === 'Button').map(t => t.text).join('\n')
+  // The one already off is listed though it gave no tools, after the rest.
+  expect(await drawn()).toContain('(1 off here)')
+  expect(await drawn()).toContain('▸ ORM    1  claude.ai\n▸ Gmail  –  claude.ai · off here')
+  await ui.press({ key: 'mcp:claude_ai_ORM' })
+  expect(await drawn()).toContain('▾ ORM    1  claude.ai\n  off here\n  search')
+  // One press: written to a temporary file, then renamed over ~/.claude.json.
+  await ui.press({ key: 'toggle:claude_ai_ORM' })
+  await clock.settle()
+  expect(JSON.parse(files['/home/me/.claude.json.spine-tmp'] ?? '{}')).toEqual({ numStartups: 3, projects: { '/work/app': { allowedTools: [], disabledMcpServers: ['claude.ai Gmail', 'claude.ai ORM'] } } })
+  expect(ran).toContainEqual({ argv: ['mv', '-f', '/home/me/.claude.json.spine-tmp', '/home/me/.claude.json'], cwd: undefined })
+  expect(await drawn()).toContain('  off here; new sessions in this project skip it (or /mcp now)')
+  // The one off already turns back on.
+  await ui.press({ key: 'mcp:claude_ai_Gmail' })
+  expect(await drawn()).toContain("▾ Gmail  –  claude.ai · off here\n  on here\n  off for this project: new sessions here don't load it")
+  await ui.press({ key: 'toggle:claude_ai_Gmail' })
+  await clock.settle()
+  expect(JSON.parse(files['/home/me/.claude.json.spine-tmp'] ?? '{}').projects['/work/app'].disabledMcpServers).toEqual([])
+  expect(await drawn()).toContain('  on here; new sessions in this project load it (or /mcp now)')
   await ui.unmount()
 })
