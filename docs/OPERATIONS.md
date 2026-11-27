@@ -88,7 +88,9 @@ The hooks keep local state under `~/.config/spine/`:
 | `sessions/<claude_pid>.json` | Maps a Claude process to its session id, so the MCP server knows which agent it is |
 | `cursors/<session>.json` | The last inbox event this session saw, so prompts only show what's new |
 | `waiting/<session>` | Flag that lets PostToolUse skip the network call unless a permission prompt is pending |
-| `mcp/<session>.json` | The session's connected MCP servers with their tool counts and tool names, and its skills by source with their names, for the focus pane |
+| `mcp/<session>.json` | The session's connected MCP servers with their tool counts, tool names and scopes, its skills by source with their names, and its project directories, for the focus pane |
+| `scopes.json` | When the focus pane last moved or removed a server or skill; every session reads its scopes again after a change |
+| `removed-mcp.json` | Every MCP server the focus pane removed, with its scope, project and config, so it can be added back |
 | `subagents/<session>.json` | Subagents running in this session (from SubagentStart/SubagentStop), and whether Stop reported `delegating`. Entries older than 2h are dropped, in case a subagent dies without a SubagentStop |
 
 ### Focus pane
@@ -111,9 +113,30 @@ A tab switch is drawn from these caches, with no server request in between, so t
 
 The pane also lists the focused session's **MCP servers**. Only a session can list its own, so each one writes them to `~/.config/spine/mcp/<session>.json` every 10s when they change, and the pane reads the file of the session it shows. The list is taken from the session's tools (`mcp__<server>__<tool>`), so it holds the servers that connected and gave tools. A server that failed to connect or needs sign-in is not listed. Names are shortened (`claude_ai_Seer_Helm` shows as `Seer Helm`, `plugin_spine_spine` as `spine`) and drawn one per line, with the tool counts right-aligned in one column after the names. When the pane is short the list ends in `+N more`, and three rows are kept for artifacts.
 
-Servers set up for the project alone come first, tagged `project`, and the heading counts them: `MCP servers · 12 (2 project, 1 sign in)`. A server that connected but is waiting on authentication gives only its `authenticate` and `complete_authentication` tools; it is drawn last, grayed, with `–` for a count and the tag `sign in`. A server counts as the project's when it is in the project's `.mcp.json`, in the project's entry in `~/.claude.json` (added with local scope), or comes from a plugin installed for that project only. Everything else is global: user settings, user-scope plugins and claude.ai connectors. The session reads those files only when its set of servers changes.
+Every row names its **scope**, as Claude Code's own:
 
-Under the servers the pane lists that session's skills, counted by where they come from: `Skills · 470`, then one line per source with its count. A plugin's skills go under the plugin's name; the rest under `user` (`~/.claude/skills`), `project` (the project's `.claude/skills`), `built-in`, `claude.ai` (synced skills), `mcp` or `policy`. The project's own come first, with a plugin installed for the project alone tagged `project`, then the largest. The session counts them once a minute from its own context listing, which sends no request. When the pane is short, both lists are cut and end in `+N more`.
+| Tag | MCP server set up in | Skills from |
+|---|---|---|
+| `local` | the project's entry in `~/.claude.json` (`claude mcp add -s local`, the default) | none |
+| `project` | the project's `.mcp.json` | the project's `.claude/skills` |
+| `user` | the top level of `~/.claude.json` | `~/.claude/skills` |
+| `plugin`, `plugin·project`, `plugin·local` | a plugin, by the scope it was installed at | the same |
+| `claude.ai` | a claude.ai connector | synced skills |
+| `policy`, `built-in`, `mcp` | none | managed settings, Claude Code itself, an MCP server |
+
+A server named in more than one file takes the nearest scope, as Claude Code does: local, then project, then user. A row with no tag comes from somewhere else, such as `--mcp-config`. The project's own (`local`, `project` and plugins installed for the project) come first, then user, then plugins and claude.ai. The heading counts some of them: `MCP servers · 12 (1 local, 2 project, 1 sign in)`. A server that connected but is waiting on authentication gives only its `authenticate` and `complete_authentication` tools; it is drawn last, grayed, with `–` for a count and `sign in` after its scope. The session reads the config files when its set of servers changes and after any move.
+
+Under the servers the pane lists that session's skills, counted by where they come from: `Skills · 470`, then one line per source with its count. A plugin's skills go under the plugin's name, tagged with its scope; the rest under `user`, `project`, `built-in`, `claude.ai`, `mcp` or `policy`. The project's own come first, then the largest. The session counts them once a minute from its own context listing, which sends no request. When the pane is short, both lists are cut and end in `+N more`.
+
+**Filter.** A press on either heading steps both lists through `all`, `here` (the project's own scopes) and `global` (everything that follows you into every project). While filtered, the heading says so and how many it lets through: `MCP servers · here 3/14`, `Skills · global 450/470`.
+
+**Moving scope.** An opened `local`, `project` or `user` server ends in a `move to …` line for each other scope. An opened `user` or `project` skill source lists its skills one per line, each with `→ project` or `→ user`. A move takes two presses: the first says what it will do (`press again: move blender project → user`), the second does it. A server moving into `project` whose config sets `env` or `headers` gets a warning first, because `.mcp.json` is usually committed.
+
+- A server is moved with the CLI: `claude mcp add-json -s <to>` with its entry as the old file holds it, then `claude mcp remove -s <from>` only once the add worked. The pane never writes `~/.claude.json` itself, because the running Claude Code writes it too. `local` and `project` land in the shown session's project root.
+- A skill's folder is moved between `~/.claude/skills/<name>` and `<root>/.claude/skills/<name>`, never over a folder already there.
+- Plugins, claude.ai connectors and the rest are not moved or removed from the pane.
+- **Remove** sits under the moves, with the same two presses (`press again: remove playwright from user`). A server is taken out with `claude mcp remove -s <scope>`, after its entry is appended to `~/.config/spine/removed-mcp.json` with its scope and project. To bring it back: `claude mcp add-json -s <scope> <name> '<config>'`. A skill's folder goes to the macOS Trash (`/usr/bin/trash`), where Finder's Put Back restores it.
+- The result shows under the row. A move changes config files, not running sessions: new sessions pick it up, or `/mcp` and `/reload-plugins` in a running one. A server moved into `project` asks for approval in the next session, like any `.mcp.json` server. A move stamps `~/.config/spine/scopes.json`, so every session reads its scopes again within 10s.
 
 Both lists also say what the session has **used**. Each session counts the calls to its MCP servers' tools and the runs of its skills, a subagent's among them, and publishes the counts in the same file. A server that was called shows `×N` after its tool count; under the skill sources a dim line names the skills that ran, most used first: `used: humanizer ×2, commit ×1`. The counts begin when the session loads this version of the plugin and stay through `/reload-plugins`; what a session did before that, or before a restart, is not counted.
 

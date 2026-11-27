@@ -37,6 +37,8 @@ export type Focus = {
   skills: FocusSkills | null
   /** What that session just used, newest first: the tools it called and the skills it loaded. */
   recent: FocusUse[]
+  /** That session's root and working directory: where a move to `project` or `local` lands. */
+  dirs: string[]
   updatedAt: string | null
 }
 
@@ -53,8 +55,12 @@ export type FocusUse = {
 export type FocusMcp = {
   name: string
   tools: number
-  /** `project`: set up for that session's project only. Absent on a file an earlier version wrote. */
-  scope?: 'project' | 'global'
+  /** Where it is set up; `global` or absent on a file an earlier version wrote. */
+  scope?: Scope
+  /** Its key in the config file, present only when the pane can move it to another scope. */
+  key?: string
+  /** Its config sets `env` or `headers`: moving it into a committed `.mcp.json` would share them. */
+  secrets?: true
   /** How many times its tools were called in that session, when any were. */
   uses?: number
   /** Present when the server gives only its sign-in tools: it is waiting on authentication. */
@@ -87,11 +93,34 @@ export type Uses = {
 export type FocusSkillGroup = {
   name: string
   count: number
-  /** `project`: the project's own skills, or a plugin installed for that project only. */
-  scope?: 'project' | 'global'
+  /** Where its skills come from; `global` or absent on a file an earlier version wrote. */
+  scope?: Scope
   /** Its skills' names, a plugin's without the `<plugin>:` prefix. Absent on a file an earlier version wrote. */
   list?: string[]
 }
+
+/**
+ * Where an MCP server or skill is set up, by Claude Code's own scopes: `local` (this project's
+ * entry in ~/.claude.json), `project` (.mcp.json, .claude/skills), `user` (~/.claude.json,
+ * ~/.claude/skills), a plugin by its install scope, a claude.ai connector, and the rest.
+ * `global` is what an earlier version wrote for anything not the project's.
+ */
+export type Scope =
+  | 'local'
+  | 'project'
+  | 'user'
+  | 'plugin'
+  | 'plugin·project'
+  | 'plugin·local'
+  | 'claude.ai'
+  | 'policy'
+  | 'built-in'
+  | 'mcp'
+  | 'other'
+  | 'global'
+
+/** Which scopes the pane lists: all, the project's own (`here`), or what follows the user everywhere. */
+export type ScopeFilter = 'all' | 'here' | 'global'
 
 /** What the person has opened in the focus pane: one server or skill group, and either list in full. */
 export type FocusView = {
@@ -101,10 +130,16 @@ export type FocusView = {
   allMcp: boolean
   /** The skill list drawn in full. */
   allSkills: boolean
+  /** Which scopes both lists show; pressing either heading moves to the next. */
+  filter: ScopeFilter
+  /** The move pressed once and waiting on a second press, by its button's key. */
+  confirm: string | null
+  /** What the last move came to, under the row it was pressed on. */
+  moved: { row: string; text: string } | null
 }
 
 /** ~/.config/spine/mcp/<session>.json: a session's own MCP servers and skills, for whichever pane shows it. */
-export type McpCache = { at: number; servers: FocusMcp[]; skills?: FocusSkills | null; recent?: FocusUse[] }
+export type McpCache = { at: number; servers: FocusMcp[]; skills?: FocusSkills | null; recent?: FocusUse[]; dirs?: string[] }
 
 /** ~/.config/spine/focus.json: one probe of the focused tab, shared by every session's pane. */
 export type FocusCache = {
