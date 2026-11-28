@@ -62,11 +62,13 @@ let pyExit = 0
 let listed: ListedWindow[] = []
 const applied: string[] = []
 let config: string | null = null
+let applyOut: string | null = null
 let usageBody: unknown = usage
 let directory: unknown[] = []
 
 function world(on: On) {
   pyExit = 0
+  applyOut = null
   applied.length = 0
   config = JSON.stringify({ url: 'https://spine.test/', token: 't' })
   usageBody = usage
@@ -97,7 +99,7 @@ function world(on: On) {
       if (pyExit) return out('', pyExit)
       if (e.argv[3] === 'list') return out(JSON.stringify(listed))
       applied.push(e.argv[4])
-      return out('{"windows":1}')
+      return out(applyOut ?? JSON.stringify({ windows: 1, applied: ['w1'] }))
     }
     return out('')
   })
@@ -137,4 +139,16 @@ test('/spine-sort-tabs without config says so', async ($, on) => {
   config = null
   await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true })
   expect((await $.command.run({ command: 'spine-sort-tabs', args: '' })).text).toContain("Spine isn't configured")
+})
+
+test('/spine-sort-tabs reports what apply did, not what was planned', async ($, on) => {
+  world(on)
+  await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true })
+  listed = [win(tab('H', 'H1'), tab('S1', 'S1'))]
+  applyOut = '{"windows":0,"applied":[]}'
+  expect((await $.command.run({ command: 'spine-sort-tabs', args: '' })).text).toBe('Tabs changed while sorting; run it again')
+
+  listed = [win(tab('H', 'H1'), tab('S1', 'S1')), { windowId: 'w2', tabs: [tab('H2', 'H1'), tab('S3', 'S2'), tab('S4', 'S1')] }]
+  applyOut = '{"windows":1,"applied":["w2"]}'
+  expect((await $.command.run({ command: 'spine-sort-tabs', args: '' })).text).toBe('Sorted 3 tabs in 1 window')
 })

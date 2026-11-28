@@ -62,15 +62,15 @@ async def main(conn):
         print(json.dumps(out))
     else:
         want = json.loads(sys.argv[2])
-        done = 0
+        done = []
         for w in app.windows:
             order = want.get(w.window_id)
             by = {t.tab_id: t for t in w.tabs}
             if not order or sorted(order) != sorted(by):
                 continue  # absent, or tabs changed since list
             await w.async_set_tabs([by[i] for i in order])
-            done += 1
-        print(json.dumps({'windows': done}))
+            done.append(w.window_id)
+        print(json.dumps({'windows': len(done), 'applied': done}))
 try:
     iterm2.run_until_complete(main)
 except Exception:
@@ -114,7 +114,6 @@ async function sortTabs($: $): Promise<string> {
   for (const a of snap.directory ?? []) projectOf[a.id] = a.project_id
 
   const orders: Record<string, string[]> = {}
-  let tabs = 0
   for (const w of windows) {
     const agentsOfTab: Record<string, string[]> = {}
     for (const t of w.tabs) {
@@ -124,7 +123,6 @@ async function sortTabs($: $): Promise<string> {
     const order = rankTabs(w, agentsOfTab, projectOf, usage)
     if (order) {
       orders[w.windowId] = order
-      tabs += order.length
     }
   }
   const n = Object.keys(orders).length
@@ -132,7 +130,16 @@ async function sortTabs($: $): Promise<string> {
   const applied = await py($, 'apply', JSON.stringify(orders))
   if (applied.exitCode === 2) return PIP
   if (applied.exitCode !== 0) return API
-  return `Sorted ${tabs} tab${tabs === 1 ? '' : 's'} in ${n} window${n === 1 ? '' : 's'}`
+  // Count what iTerm2 says it moved: a window whose tabs changed since the list is skipped.
+  let done: string[] = []
+  try {
+    done = ((JSON.parse(applied.stdout) as { applied?: unknown }).applied as string[]).filter(id => id in orders)
+  } catch {
+    // unreadable: report nothing moved
+  }
+  if (!done.length) return 'Tabs changed while sorting; run it again'
+  const moved = done.reduce((t, id) => t + orders[id].length, 0)
+  return `Sorted ${moved} tab${moved === 1 ? '' : 's'} in ${done.length} window${done.length === 1 ? '' : 's'}`
 }
 
 export function registerSortTabs(on: On): void {
