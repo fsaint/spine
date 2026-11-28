@@ -5,6 +5,7 @@ import type { Focus, FocusAgent, FocusArtifact, FocusCache, FocusMcp, FocusSkill
 import { bannerLines, bannerName } from './banner'
 import { declareTerminal, registerTerminal } from './terminal'
 import { isWakeOn, registerWake, setWake, startWake } from './wake'
+import { FLUSH_MS, Meter, flush, measure } from './usage'
 
 // The focus pane: follows the focused iTerm2 tab and shows its Spine session
 // and the newest artifacts in its project.
@@ -51,6 +52,8 @@ const view = atom({ plugin: 'spine', key: 'view' } as const, { open: null, allMc
 
 let probing = false
 let fetching = false
+const meter = new Meter()
+let lastFlush: number | undefined
 let config: { url: string; token: string } | null = null
 let homeDir: string | null = null
 let mcpAt: number | undefined
@@ -112,18 +115,19 @@ async function sessionOf($: $, h: string, pid: string): Promise<string | null> {
  * after a restart, so a remembered tty -> session pairing can name a dead one.
  */
 async function probe($: $, h: string, prev: FocusCache | null, now: number): Promise<FocusCache> {
-  const done = (targetId: string | null, note: string | null): FocusCache => ({ probedAt: now, targetId, note })
+  const done = (targetId: string | null, note: string | null, termId: string | null = null): FocusCache => ({ probedAt: now, targetId, note, termId })
   const front = await sh($, ['sh', '-c', 'lsappinfo info -only name "$(lsappinfo front)"'])
-  if (!front || !/"iTerm2"/.test(front)) return done(prev?.targetId ?? null, 'iTerm2 not frontmost')
-  const tty = await sh($, ['osascript', '-e', 'tell application "iTerm2" to get tty of current session of current window'])
-  const m = tty && /^\/dev\/(ttys\d+)$/.exec(tty)
+  if (!front || !/"iTerm2"/.test(front)) return done(prev?.targetId ?? null, 'iTerm2 not frontmost', prev?.termId ?? null)
+  // The tty and the split's id in one call; the id names the split for time-in-front counts.
+  const tty = await sh($, ['osascript', '-e', 'tell application "iTerm2" to tell current session of current window to return (tty & " " & id)'])
+  const m = tty && /^\/dev\/(ttys\d+) (\S+)$/.exec(tty)
   if (!m) return done(null, 'no Claude session in this tab')
   const ps = await sh($, ['ps', '-t', m[1], '-o', 'pid=,comm='])
   for (const line of (ps ?? '').split('\n')) {
     const p = /^\s*(\d+)\s+(.+)$/.exec(line)
     if (!p || !(p[2].trim().split('/').pop() ?? '').startsWith('claude')) continue
     const id = await sessionOf($, h, p[1])
-    if (id) return done(id, null)
+    if (id) return done(id, null, m[2] ?? null)
   }
   return done(null, 'no Claude session in this tab')
 }
@@ -686,8 +690,6 @@ async function poll($: $) {
     if (!h) return
     const now = await $.clock.now()
     await publishMcp($, h, now)
-    const pane = (await $.ui.panes()).find(p => p.id === PANE)
-    if (!pane?.isPlaced) return
     const focusPath = `${h}/.config/spine/focus.json`
     const snapPath = `${h}/.config/spine/snapshot.json`
     const mcpOf = async (id: string | null) => (id ? await readJson<McpCache>($, `${h}/.config/spine/mcp/${id}.json`) : null)
@@ -697,6 +699,15 @@ async function poll($: $) {
       f = await probe($, h, f, now)
       await writeJson($, focusPath, f)
     }
+    // Time in front counts whether or not the pane is drawn.
+    await measure($, f, now, meter)
+    lastFlush ??= now
+    if (now - lastFlush >= FLUSH_MS) {
+      lastFlush = now
+      void loadConfig($).then(c => flush($, c, meter)).catch(() => undefined)
+    }
+    const pane = (await $.ui.panes()).find(p => p.id === PANE)
+    if (!pane?.isPlaced) return
     // Draw from what is cached first; fetch after, off the switch path.
     const snap = await readJson<SnapshotCache>($, snapPath)
     await show($, compose(f, snap, await mcpOf(f.targetId), await wakeOf(f.targetId)))
