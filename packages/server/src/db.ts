@@ -128,6 +128,18 @@ const MIGRATIONS: string[] = [
   -- Paused by Felipe with /spine:pause; cleared by the project's next activity.
   ALTER TABLE projects ADD COLUMN paused_at TEXT;
   `,
+  `
+  -- Time in front: one row per 10 s bucket (unix seconds / 10). Only one tab is in front at a time,
+  -- so the bucket is the key and the first reporter wins.
+  CREATE TABLE focus_buckets (
+    bucket     INTEGER PRIMARY KEY,
+    agent_id   TEXT NOT NULL REFERENCES agents(id),
+    project_id TEXT NOT NULL REFERENCES projects(id),
+    term_id    TEXT
+  );
+  CREATE INDEX focus_buckets_agent ON focus_buckets(agent_id);
+  CREATE INDEX focus_buckets_term ON focus_buckets(term_id);
+  `,
 ];
 
 export function openDb(path: string): DB {

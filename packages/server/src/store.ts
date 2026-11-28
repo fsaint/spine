@@ -22,6 +22,9 @@ import {
   type Todo,
   type TodoStatus,
   type TodoView,
+  type Usage,
+  type UsageBucket,
+  BUCKET_SECONDS,
 } from '@spine/shared';
 import type { DB } from './db.js';
 
@@ -285,6 +288,62 @@ export class Store {
         .run(ev, now(), r.id);
     }
     return rows.length;
+  }
+
+  /**
+   * Record focus buckets. Not activity: no event, so it never un-pauses a project.
+   * Unknown agents and buckets outside [now - 30 d, now + 1 h] are dropped; the first reporter of a bucket wins.
+   */
+  recordFocus(buckets: UsageBucket[], nowMs = Date.now()): number {
+    const project = this.db.prepare(`SELECT project_id FROM agents WHERE id = ?`);
+    const insert = this.db.prepare(
+      `INSERT OR IGNORE INTO focus_buckets (bucket, agent_id, project_id, term_id) VALUES (?, ?, ?, ?)`,
+    );
+    const lo = nowMs - 30 * 86400_000;
+    const hi = nowMs + 3600_000;
+    return this.db.transaction(() => {
+      let n = 0;
+      for (const b of buckets) {
+        const ms = b.bucket * BUCKET_SECONDS * 1000;
+        if (ms < lo || ms > hi) continue;
+        const a = project.get(b.agent_id) as { project_id: string } | undefined;
+        if (!a) continue;
+        n += insert.run(b.bucket, b.agent_id, a.project_id, b.term_id ?? null).changes;
+      }
+      return n;
+    })();
+  }
+
+  /** Seconds in front over the last `days`, by project, agent and terminal split. */
+  usage(days = 7, nowMs = Date.now()): Usage {
+    const since = Math.floor((nowMs - days * 86400_000) / (BUCKET_SECONDS * 1000));
+    const s = BUCKET_SECONDS;
+    const projects = this.db
+      .prepare(
+        `SELECT f.project_id, p.display_name AS name, COUNT(*) * ? AS seconds
+         FROM focus_buckets f JOIN projects p ON p.id = f.project_id
+         WHERE f.bucket >= ? GROUP BY f.project_id ORDER BY COUNT(*) DESC, p.display_name`,
+      )
+      .all(s, since) as Usage['projects'];
+    const agents = this.db
+      .prepare(
+        `SELECT agent_id, project_id, COUNT(*) * ? AS seconds
+         FROM focus_buckets WHERE bucket >= ? GROUP BY agent_id ORDER BY COUNT(*) DESC, agent_id`,
+      )
+      .all(s, since) as Usage['agents'];
+    const terms = this.db
+      .prepare(
+        `SELECT term_id, COUNT(*) * ? AS seconds
+         FROM focus_buckets WHERE bucket >= ? AND term_id IS NOT NULL GROUP BY term_id ORDER BY COUNT(*) DESC, term_id`,
+      )
+      .all(s, since) as Usage['terms'];
+    return { days, projects, agents, terms };
+  }
+
+  /** Delete buckets older than `keepDays`. */
+  pruneFocus(keepDays = 30, nowMs = Date.now()): number {
+    const cutoff = Math.floor((nowMs - keepDays * 86400_000) / (BUCKET_SECONDS * 1000));
+    return this.db.prepare(`DELETE FROM focus_buckets WHERE bucket < ?`).run(cutoff).changes;
   }
 
   /** Sessions that vanished without SessionEnd (crash, kill) go offline after `hours`. */
@@ -776,6 +835,7 @@ export class Store {
           n: number;
         }
       ).n,
+      usage: this.usage(7),
       // Every agent ever seen, so messages from ended sessions still show a name.
       directory: this.db.prepare('SELECT id, session_name, project_id, host, status, kind, terminal_app, terminal_tab FROM agents').all() as Pick<
         Agent,

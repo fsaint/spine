@@ -21595,6 +21595,12 @@ var PatchSelfSchema = external_exports.object({
   terminal: TerminalSchema.optional()
 });
 var ProgressSchema2 = external_exports.object({ message: external_exports.string().min(1) });
+var UsageBucketSchema = external_exports.object({
+  bucket: external_exports.number().int(),
+  agent_id: external_exports.string().min(1).max(100),
+  term_id: external_exports.string().min(1).max(100).nullish()
+});
+var PostUsageSchema = external_exports.object({ buckets: external_exports.array(UsageBucketSchema).max(500) });
 var CreateRequestSchema = external_exports.object({
   /** Agent id, project id, project key, or a name. Resolved server-side. */
   to: external_exports.string().min(1),
@@ -21703,6 +21709,12 @@ var SpineClient = class {
   }
   patchSelf(body) {
     return this.call("PATCH", "/agents/self", body);
+  }
+  postUsage(buckets) {
+    return this.call("POST", "/usage", { buckets });
+  }
+  usage(days) {
+    return this.call("GET", days === void 0 ? "/usage" : `/usage?days=${days}`);
   }
   me() {
     return this.call("GET", "/agents/self");

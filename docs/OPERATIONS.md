@@ -183,6 +183,22 @@ Off by default, per session. With wake on, a session that is idle when Spine mes
 
 Test both with `claude plugin test plugin`; vitest skips `plugin/`, and the build leaves `*.test.ts` and `*.test.tsx` out of the zip.
 
+### Tab usage and sorting
+
+Spine measures how long each iTerm2 split is the front tab, and `/spine-sort-tabs` uses it to order your tabs.
+
+- What counts: a 10 s bucket is recorded while a Claude session's split is in front and iTerm2 is the frontmost app. Buckets are skipped when the keyboard and mouse have been idle for more than 120 s.
+- Each session's focus pane (`plugin/hooks/usage.ts`, wired from `focus.tsx`) keeps up to 180 unsent buckets and posts them to `POST /usage` about every 60 s. It counts even when the pane isn't placed; it then reprobes at most every 5 s. Each bucket carries the agent id and the iTerm2 split id.
+- Stored in the `focus_buckets` table, one row per 10 s bucket (`INSERT OR IGNORE`), so several sessions reporting the same bucket count once. The 15-minute sweep deletes rows older than 30 days.
+- `GET /usage?days=N` (1-30, default 7) returns the totals. The dashboard shows them as "Most used, last 7 days".
+- `/spine-sort-tabs` (`plugin/hooks/sorttabs.ts`) lists tabs through the iTerm2 Python API and sorts each window on its own:
+  - tabs are grouped by project, the busiest project on the left;
+  - within a group, tabs go by their own time. Time follows the iTerm2 split, so restarting claude keeps a tab's time;
+  - tabs with no Claude session go to the far right;
+  - a window whose tabs changed mid-sort is skipped.
+- The first run of `/spine-sort-tabs` makes iTerm2 ask to allow the script (and macOS may ask for Automation permission). Approve, then run it again.
+- One-time setup: `python3 -m venv ~/.config/spine/venv && ~/.config/spine/venv/bin/pip install iterm2` (a venv, because Homebrew's Python refuses `pip install`), then iTerm2 Settings, General, Magic, "Enable Python API". The command runs `~/.config/spine/venv/bin/python3` when it exists, else `python3` on PATH. It installs nothing itself.
+
 ## Deploying
 
 ```sh

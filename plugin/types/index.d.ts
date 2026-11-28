@@ -155,6 +155,8 @@ export type FocusCache = {
   targetId: string | null
   /** Why the pane is not following live, e.g. "iTerm2 not frontmost". */
   note: string | null
+  /** iTerm2's id of the focused split; kept while iTerm2 is not frontmost. */
+  termId: string | null
 }
 
 /** ~/.config/spine/snapshot.json: what the pane draws, from one /api/snapshot. */

@@ -19,12 +19,13 @@ const PANE = {
 } as const
 
 
-type World = { front: string; tty: string | null; ps: string; sessions: Record<string, string>; placed?: boolean; claudeJson?: unknown }
+type World = { front: string; tty: string | null; termId?: string; idleNs?: number; ps: string; sessions: Record<string, string>; placed?: boolean; claudeJson?: unknown }
 
 const files: Record<string, string> = {}
 let probes = 0
 const patches: { url: string; session?: string; body?: string }[] = []
 const requests: string[] = []
+const usage: { buckets: unknown[] }[] = []
 /** The commands a move ran, with where it ran them. */
 const ran: { argv: readonly string[]; cwd?: string }[] = []
 
@@ -62,6 +63,7 @@ const SNAPSHOT = {
 function world(on: On, w: World) {
   for (const k of Object.keys(files)) delete files[k]
   requests.length = 0
+  usage.length = 0
   mock.env(on, { HOME: '/home/me' })
   on('command.register', () => ({ value: { command: 'spine-focus' } }))
   on('ui.open', () => ({ value: { isPlaced: true } }))
@@ -80,7 +82,8 @@ function world(on: On, w: World) {
     const ok = (stdout: string) => ({ value: { exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } })
     if (e.argv[0] === 'sh') return ok(`"LSDisplayName"="${w.front}"`)
     if (e.argv[0] === 'osascript') probes++
-    if (e.argv[0] === 'osascript') return w.tty ? ok(w.tty) : ok('')
+    if (e.argv[0] === 'osascript') return w.tty ? ok(`${w.tty} ${w.termId ?? 'TERM-1'}`) : ok('')
+    if (e.argv[0] === 'ioreg') return ok(`"HIDIdleTime" = ${w.idleNs ?? 1_000_000_000}`)
     if (e.argv[0] === 'ps') return ok(w.ps)
     return ok('')
   })
@@ -97,6 +100,10 @@ function world(on: On, w: World) {
     throw new Error('ENOENT')
   })
   on('http.fetch', (_, e) => {
+    if (e.url.endsWith('/usage')) {
+      usage.push(JSON.parse(e.init?.body ?? '{}') as { buckets: unknown[] })
+      return { value: { status: 200, ok: true, headers: {}, text: '{"accepted":1}' } }
+    }
     if (e.init?.method === 'PATCH') {
       patches.push({ url: e.url, session: e.init.headers?.['x-spine-session'], body: e.init.body })
       return { value: { status: 200, ok: true, headers: {}, text: '{}' } }
@@ -197,12 +204,34 @@ test('follows the focused tab to its Spine session', async ($, on) => {
   shown = await texts($)
   expect(shown).toContain('no Claude session in this tab')
   expect(shown).not.toContain('mail sweep')
+})
 
-  // A pane that isn't drawn does no work.
-  w.placed = false
-  const idle = probes
-  await clock.advance(4500)
-  expect(probes).toBe(idle)
+test('a pane not placed reprobes at most every 5 s', async ($, on) => {
+  world(on, { front: 'iTerm2', tty: '/dev/ttys003', ps: '  202 claude\n', sessions: { '202': 'agent-a' }, placed: false })
+  const clock = mock.clock(on)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await clock.advance(500)
+  await clock.settle()
+  const first = probes
+  expect(first).toBeGreaterThan(0)
+  await clock.advance(4000)
+  expect(probes).toBe(first)
+  await clock.advance(1500)
+  expect(probes).toBeGreaterThan(first)
+})
+
+test('counts with the pane not placed', async ($, on) => {
+  world(on, { front: 'iTerm2', tty: '/dev/ttys003', ps: '  202 claude\n', sessions: { '202': 'agent-a' }, placed: false, termId: 'SPLIT-9' })
+  const clock = mock.clock(on)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  // Past one bucket (10 s) and one flush (60 s).
+  await clock.advance(70_000)
+  await clock.settle()
+  const sent = usage.flatMap(u => u.buckets) as { agent_id: string; term_id: string }[]
+  expect(sent.length).toBeGreaterThan(0)
+  expect(sent[0]).toMatchObject({ agent_id: 'agent-a', term_id: 'SPLIT-9' })
+  // Nothing was drawn.
+  expect(await texts($)).not.toContain('hud work')
 })
 
 test('a /rename reaches Spine and the pane at once', async ($, on) => {

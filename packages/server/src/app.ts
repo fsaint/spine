@@ -11,6 +11,7 @@ import {
   PatchRequestSchema,
   PatchSelfSchema,
   PatchTodoSchema,
+  PostUsageSchema,
   ProgressSchema,
   RegisterAgentSchema,
   type SpineEvent,
@@ -189,6 +190,17 @@ export function createApp(store: Store, opts: AppOptions) {
     const agent = store.agentView(c.req.param('id'));
     if (!agent) throw new HttpError(404, 'no such agent');
     return c.json({ agent });
+  });
+
+  // ---------- usage (time in front) ----------
+
+  app.post('/usage', async (c) => c.json({ accepted: store.recordFocus((await parse(c, PostUsageSchema)).buckets) }));
+
+  app.get('/usage', (c) => {
+    const raw = c.req.query('days') ?? '7';
+    const days = Number(raw);
+    if (!/^\d+$/.test(raw) || days < 1 || days > 30) throw new HttpError(400, 'days must be an integer from 1 to 30');
+    return c.json(store.usage(days));
   });
 
   app.get('/projects', (c) => c.json({ projects: store.listProjects() }));

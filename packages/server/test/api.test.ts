@@ -508,3 +508,101 @@ describe('stale sweep', () => {
     expect(store.agentView('s-a')!.status).toBe('offline');
   });
 });
+
+describe('usage', () => {
+  const B = Math.floor(Date.now() / 10_000);
+  const DAY = 8640; // buckets per day
+
+  it('same bucket from two reporters counts once', async () => {
+    const a1 = await agent('a1');
+    const a2 = await agent('a2', { cwd: '/Users/f/git/spine2' });
+    await a1.postUsage([{ bucket: B, agent_id: 'a1', term_id: 'T1' }]);
+    await a2.postUsage([{ bucket: B, agent_id: 'a2', term_id: 'T1' }]);
+    const u = await a1.usage(7);
+    expect(u.agents).toEqual([{ agent_id: 'a1', project_id: expect.any(String), seconds: 10 }]);
+    expect(u.terms).toEqual([{ term_id: 'T1', seconds: 10 }]);
+  });
+
+  it('drops unknown agents and out-of-range buckets', async () => {
+    const a1 = await agent('a1');
+    const r = await a1.postUsage([
+      { bucket: B, agent_id: 'ghost' },
+      { bucket: B + 361, agent_id: 'a1' },
+      { bucket: B - 30 * DAY - 1, agent_id: 'a1' },
+      { bucket: B, agent_id: 'a1' },
+    ]);
+    expect(r.accepted).toBe(1);
+  });
+
+  it('snapshot carries 7-day usage', async () => {
+    const a1 = await agent('a1');
+    await a1.postUsage([
+      { bucket: B, agent_id: 'a1', term_id: 'T1' },
+      { bucket: B - 1, agent_id: 'a1', term_id: 'T1' },
+    ]);
+    const snap = (await (await a1.raw('GET', '/api/snapshot')).json()) as any;
+    expect(snap.usage.projects[0]).toMatchObject({ name: 'spine', seconds: 20 });
+  });
+
+  it('aggregates by project, agent and term over days', async () => {
+    const a1 = await agent('a1');
+    const a2 = await agent('a2', { cwd: '/Users/f/git/helm', remote: 'git@github.com:fsaint/helm.git' });
+    await a1.postUsage([
+      { bucket: B, agent_id: 'a1', term_id: 'T1' },
+      { bucket: B - 1, agent_id: 'a1', term_id: 'T1' },
+      { bucket: B - 2, agent_id: 'a1', term_id: 'T1' },
+      { bucket: B - 8 * DAY, agent_id: 'a1', term_id: 'T1' },
+      { bucket: B - 3, agent_id: 'a2', term_id: 'T2' },
+    ]);
+    const u7 = await a1.usage(7);
+    expect(u7.days).toBe(7);
+    expect(u7.projects.map((p) => [p.name, p.seconds])).toEqual([['spine', 30], ['helm', 10]]);
+    const u30 = await a1.usage(30);
+    expect(u30.projects[0]).toMatchObject({ name: 'spine', seconds: 40 });
+  });
+
+  it('project and term time survive a new session in the same split', async () => {
+    const a1 = await agent('a1');
+    await a1.postUsage([{ bucket: B, agent_id: 'a1', term_id: 'T1' }, { bucket: B - 1, agent_id: 'a1', term_id: 'T1' }]);
+    await a1.end();
+    const a3 = await agent('a3');
+    await a3.postUsage([{ bucket: B - 2, agent_id: 'a3', term_id: 'T1' }]);
+    const u = await a3.usage(7);
+    expect(u.projects).toMatchObject([{ seconds: 30 }]);
+    expect(u.terms).toEqual([{ term_id: 'T1', seconds: 30 }]);
+    expect(u.agents.map((a) => [a.agent_id, a.seconds])).toEqual([['a1', 20], ['a3', 10]]);
+  });
+
+  it('prunes buckets older than 30 days', async () => {
+    await agent('a1');
+    const now = Date.now();
+    expect(store.recordFocus([{ bucket: Math.floor((now - 31 * 86400_000) / 10_000), agent_id: 'a1' }], now - 31 * 86400_000)).toBe(1);
+    expect(store.pruneFocus(30)).toBe(1);
+  });
+
+  it('does not count as project activity', async () => {
+    const a1 = await agent('a1');
+    await a1.pauseProject();
+    await a1.postUsage([{ bucket: B, agent_id: 'a1' }]);
+    expect(store.listProjects()[0].paused_at).toBeTruthy();
+  });
+
+  it('rejects an over-long agent_id', async () => {
+    const a1 = await agent('a1');
+    await expect(a1.postUsage([{ bucket: B, agent_id: 'x'.repeat(101) }])).rejects.toMatchObject({ status: 400 });
+  });
+
+  it('rejects bad days', async () => {
+    const a1 = await agent('a1');
+    for (const d of ['0', '31', 'x']) {
+      expect((await app.request(`/usage?days=${d}`, { headers: { authorization: `Bearer ${TOKEN}` } })).status).toBe(400);
+    }
+    await expect(a1.usage(7)).resolves.toMatchObject({ days: 7 });
+  });
+
+  it('the view token cannot post usage', async () => {
+    await agent('a1');
+    await expect(client('a1', VIEW).postUsage([{ bucket: B, agent_id: 'a1' }])).rejects.toMatchObject({ status: 403 });
+    expect((await client(null, VIEW).usage()).days).toBe(7);
+  });
+});
