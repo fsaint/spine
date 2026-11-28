@@ -3,6 +3,8 @@ import type { EngineInterface as $, Register } from 'claude-code'
 
 import type { Focus, FocusAgent, FocusArtifact, FocusCache, FocusMcp, FocusSkillGroup, FocusSkills, FocusUse, FocusView, McpCache, Scope, ScopeFilter, SnapshotCache, Uses } from '../types'
 import { bannerLines, bannerName } from './banner'
+import { registerSortTabs } from './sorttabs'
+import { sessionOnTty } from './tty'
 import { declareTerminal, registerTerminal } from './terminal'
 import { isWakeOn, registerWake, setWake, startWake } from './wake'
 import { BUCKET_MS, FLUSH_MS, Meter, flush, measure } from './usage'
@@ -104,11 +106,6 @@ async function loadConfig($: $) {
   return config
 }
 
-async function sessionOf($: $, h: string, pid: string): Promise<string | null> {
-  const id = (await readJson<{ session_id?: unknown }>($, `${h}/.config/spine/sessions/${pid}.json`))?.session_id
-  return typeof id === 'string' ? id : null
-}
-
 /**
  * Probes which agent is focused. The tty is resolved through ps every time: a
  * session file outlives a claude that crashed, and ttys are dealt out again
@@ -122,13 +119,8 @@ async function probe($: $, h: string, prev: FocusCache | null, now: number): Pro
   const tty = await sh($, ['osascript', '-e', 'tell application "iTerm2" to tell current session of current window to return (tty & " " & id)'])
   const m = tty && /^\/dev\/(ttys\d+) (\S+)$/.exec(tty)
   if (!m) return done(null, 'no Claude session in this tab')
-  const ps = await sh($, ['ps', '-t', m[1], '-o', 'pid=,comm='])
-  for (const line of (ps ?? '').split('\n')) {
-    const p = /^\s*(\d+)\s+(.+)$/.exec(line)
-    if (!p || !(p[2].trim().split('/').pop() ?? '').startsWith('claude')) continue
-    const id = await sessionOf($, h, p[1])
-    if (id) return done(id, null, m[2] ?? null)
-  }
+  const id = await sessionOnTty($, h, m[1])
+  if (id) return done(id, null, m[2] ?? null)
   return done(null, 'no Claude session in this tab')
 }
 
@@ -735,11 +727,13 @@ async function poll($: $) {
 export const register: Register = on => {
   registerTerminal(on)
   registerWake(on)
+  registerSortTabs(on)
 
   on('session.start', async ($, e, next) => {
     await $.command.register({ name: 'spine-focus', description: 'Show the Spine session in the focused iTerm2 tab' })
     await declareTerminal($).catch(() => undefined)
     await startWake($).catch(() => undefined)
+    await $.command.register({ name: 'spine-sort-tabs', description: 'Reorder iTerm2 tabs by project and time in front, most used on the left' }).catch(() => undefined)
     void $.ui.open({ id: PANE, title: 'Spine focus' })
     $.clock.every(POLL_MS, () => void poll($))
     return next(e)
