@@ -6,7 +6,7 @@ import { sessionOnTty } from './tty'
 // by project, the most used project (time in front, last 7 days, from
 // GET /usage) on the left; inside a group, by the tab's own time; tabs with no
 // known agent go to the far right. iTerm2 is driven through its Python API
-// (python3 + the `iterm2` package) in one short script. Runs only when asked.
+// (Spine's venv python, or python3, + the `iterm2` package) in one short script. Runs only when asked.
 
 export type ListedTab = { tabId: string; splits: { id: string; tty: string }[] }
 export type ListedWindow = { windowId: string; tabs: ListedTab[] }
@@ -77,7 +77,9 @@ except Exception:
     sys.exit(3)
 `
 
-const PIP = 'Sort tabs needs the iterm2 Python package: run `python3 -m pip install --user iterm2`.'
+/** Spine's own Python, so the iterm2 package needn't go into a Homebrew-managed one (PEP 668 refuses that). */
+export const VENV = '.config/spine/venv'
+const PIP = `Sort tabs needs the iterm2 Python package. Run once: \`python3 -m venv ~/${VENV} && ~/${VENV}/bin/pip install iterm2\``
 const API = 'Sort tabs could not reach iTerm2: turn on Settings > General > Magic > Enable Python API, then try again.'
 
 // API advice plus the first line of stderr, so a missing python3 or a traceback shows.
@@ -86,8 +88,14 @@ function apiAdvice(stderr: string): string {
   return line ? `${API} (${line.slice(0, 120)})` : API
 }
 
-async function py($: $, ...args: string[]): Promise<{ exitCode: number; stdout: string; stderr: string }> {
-  const r = await $.process.run(['python3', '-c', SORT_PY, ...args], { timeoutMs: 10_000 })
+/** Spine's venv Python when it exists, else the python3 on PATH. */
+async function python($: $, home: string): Promise<string> {
+  const venv = `${home}/${VENV}/bin/python3`
+  return (await $.fs.exists(venv).catch(() => false)) ? venv : 'python3'
+}
+
+async function py($: $, bin: string, ...args: string[]): Promise<{ exitCode: number; stdout: string; stderr: string }> {
+  const r = await $.process.run([bin, '-c', SORT_PY, ...args], { timeoutMs: 10_000 })
   return { exitCode: r.exitCode, stdout: r.stdout, stderr: r.stderr ?? '' }
 }
 
@@ -111,7 +119,8 @@ async function sortTabs($: $): Promise<string> {
   const home = await $.env.get('HOME')
   const c = home ? await loadConfig($, home) : null
   if (!home || !c) return "Spine isn't configured: run the Spine install first."
-  const listed = await py($, 'list')
+  const bin = await python($, home)
+  const listed = await py($, bin, 'list')
   if (listed.exitCode === 2) return PIP
   if (listed.exitCode !== 0) return apiAdvice(listed.stderr)
   const windows = JSON.parse(listed.stdout) as ListedWindow[]
@@ -133,7 +142,7 @@ async function sortTabs($: $): Promise<string> {
   }
   const n = Object.keys(orders).length
   if (!n) return 'Tabs already in order'
-  const applied = await py($, 'apply', JSON.stringify(orders))
+  const applied = await py($, bin, 'apply', JSON.stringify(orders))
   if (applied.exitCode === 2) return PIP
   if (applied.exitCode !== 0) return apiAdvice(applied.stderr)
   // Count what iTerm2 says it moved: a window whose tabs changed since the list is skipped.

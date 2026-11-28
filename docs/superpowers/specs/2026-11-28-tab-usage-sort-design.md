@@ -85,7 +85,7 @@ Measure: Felipe picked **time in front** over prompts sent, because it also coun
      - tabs with no Claude session, or whose session Spine doesn't know, at the far right in their current order.
   4. **Apply.** Pipe the new order per window as JSON to `python3 plugin/hooks/sort_tabs.py apply`, which calls `async_set_tabs` once per window. The tab set it applies must equal the window's current set, or it skips that window (tabs opened or closed between list and apply).
 - Report one line in the pane or transcript: `Sorted 14 tabs in 2 windows` or the reason it couldn't.
-- **Setup errors.** When the `iterm2` package is missing, or the Python API is off, say exactly what to do: `python3 -m pip install --user iterm2`, then enable the Python API in iTerm2 settings. Don't install anything automatically.
+- **Setup errors.** When the `iterm2` package is missing, or the Python API is off, say exactly what to do: create Spine's venv with `python3 -m venv ~/.config/spine/venv && ~/.config/spine/venv/bin/pip install iterm2` (Homebrew's Python refuses `pip install --user`, PEP 668), then enable the Python API in iTerm2 settings. Don't install anything automatically.
 - `sort_tabs.py` ships in the plugin zip and is never imported by the bundles.
 
 ### Testing

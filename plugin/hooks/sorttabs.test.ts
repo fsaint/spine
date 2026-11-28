@@ -58,6 +58,9 @@ test('SORT_PY reads its order from argv, not stdin', () => {
 })
 
 // Command tests: $.process.run stands in for python3, ps and the session files.
+const VENV_PY = '/home/me/.config/spine/venv/bin/python3'
+let venv = false
+const pyBins: string[] = []
 let pyExit = 0
 let listed: ListedWindow[] = []
 const applied: string[] = []
@@ -68,6 +71,8 @@ let directory: unknown[] = []
 
 function world(on: On) {
   pyExit = 0
+  venv = false
+  pyBins.length = 0
   applyOut = null
   applied.length = 0
   config = JSON.stringify({ url: 'https://spine.test/', token: 't' })
@@ -83,6 +88,7 @@ function world(on: On) {
   on('tool.register', () => ({ value: { tool: 'mcp__spine__terminal_paste' } }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('env.get', (_, e) => ({ value: e.name === 'HOME' ? '/home/me' : undefined }))
+  on('fs.exists', (_, e) => ({ value: venv && e.path === VENV_PY }))
   on('fs.read', (_, e) => {
     if (e.path === '/home/me/.config/spine/config.json' && config) return { value: config }
     const pid = /sessions\/(\d+)\.json$/.exec(e.path)?.[1]
@@ -95,7 +101,8 @@ function world(on: On) {
       const n = { 'tty-S1': 1, 'tty-S2': 2, 'tty-H1': 3 }[e.argv[2]]
       return out(n ? `${n} /usr/bin/claude` : '')
     }
-    if (e.argv[0] === 'python3') {
+    if (e.argv[0] === 'python3' || e.argv[0] === VENV_PY) {
+      pyBins.push(e.argv[0])
       if (pyExit) return out('', pyExit, pyExit === 3 ? '\n  python3: command not found\nmore' : '')
       if (e.argv[3] === 'list') return out(JSON.stringify(listed))
       applied.push(e.argv[4])
@@ -129,7 +136,7 @@ test('/spine-sort-tabs maps python exit codes to advice', async ($, on) => {
   world(on)
   await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true })
   pyExit = 2
-  expect((await $.command.run({ command: 'spine-sort-tabs', args: '' })).text).toContain('python3 -m pip install --user iterm2')
+  expect((await $.command.run({ command: 'spine-sort-tabs', args: '' })).text).toContain('python3 -m venv ~/.config/spine/venv && ~/.config/spine/venv/bin/pip install iterm2')
   pyExit = 3
   expect((await $.command.run({ command: 'spine-sort-tabs', args: '' })).text).toContain('Enable Python API')
   expect((await $.command.run({ command: 'spine-sort-tabs', args: '' })).text).toContain('(python3: command not found)')
@@ -152,4 +159,16 @@ test('/spine-sort-tabs reports what apply did, not what was planned', async ($, 
   listed = [win(tab('H', 'H1'), tab('S1', 'S1')), { windowId: 'w2', tabs: [tab('H2', 'H1'), tab('S3', 'S2'), tab('S4', 'S1')] }]
   applyOut = '{"windows":1,"applied":["w2"]}'
   expect((await $.command.run({ command: 'spine-sort-tabs', args: '' })).text).toBe('Sorted 3 tabs in 1 window')
+})
+
+test('/spine-sort-tabs prefers Spine\'s venv python, else python3 on PATH', async ($, on) => {
+  world(on)
+  listed = [win(tab('S1', 'S1'), tab('S2', 'S2'), tab('H', 'H1'))]
+  await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true })
+  await $.command.run({ command: 'spine-sort-tabs', args: '' })
+  expect(pyBins).toEqual(['python3'])
+  venv = true
+  pyBins.length = 0
+  await $.command.run({ command: 'spine-sort-tabs', args: '' })
+  expect(pyBins).toEqual([VENV_PY])
 })
