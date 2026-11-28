@@ -35,6 +35,15 @@ Errors are JSON, `{"error": "...", ...extra}`, with a 4xx/5xx status. A `409` on
 | GET | `/projects/:id` | | A project and all its agents |
 | POST | `/projects/:ref/pause` | | Pauses a project (`self` is the caller's): sets `paused_at` and emits `project.paused`. The next activity in it clears the pause and emits `project.resumed`: a session registering, `waiting: null` or a task/delegating change on `PATCH /agents/self`, progress, a request sent to or from it, a status change or reply, a TODO, or an artifact. Setting `waiting` is not activity |
 
+## Usage
+
+Time in front, recorded in 10 s buckets (`bucket = floor(unix ms / 10000)`) by the focus pane.
+
+| Method | Path | Body / query | Notes |
+|---|---|---|---|
+| POST | `/usage` | `{buckets: [{bucket, agent_id, term_id?}]}` (up to 500) | Drops unknown agents, buckets more than 1 h in the future or 30 days in the past. The first reporter of a bucket wins. Returns `{accepted}`. Not activity: emits no event and does not un-pause a project. Refused with the view token |
+| GET | `/usage` | `?days=N` (1 to 30, default 7; else 400) | `{days, projects: [{project_id, name, seconds}], agents: [{agent_id, project_id, seconds}], terms: [{term_id, seconds}]}`, each sorted by seconds descending. Buckets older than 30 days are pruned |
+
 ## Progress
 
 | Method | Path | Body |

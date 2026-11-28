@@ -47,6 +47,22 @@ export const PatchSelfSchema = z.object({
 
 export const ProgressSchema = z.object({ message: z.string().min(1) });
 
+/** Focus time is recorded in 10 s buckets: bucket = floor(unix ms / 10000). */
+export const BUCKET_SECONDS = 10;
+export const UsageBucketSchema = z.object({
+  bucket: z.number().int(),
+  agent_id: z.string().min(1),
+  term_id: z.string().min(1).max(100).nullish(),
+});
+export const PostUsageSchema = z.object({ buckets: z.array(UsageBucketSchema).max(500) });
+export type UsageBucket = z.infer<typeof UsageBucketSchema>;
+export type Usage = {
+  days: number;
+  projects: { project_id: string; name: string; seconds: number }[];
+  agents: { agent_id: string; project_id: string; seconds: number }[];
+  terms: { term_id: string; seconds: number }[];
+};
+
 export const CreateRequestSchema = z.object({
   /** Agent id, project id, project key, or a name. Resolved server-side. */
   to: z.string().min(1),

@@ -32,6 +32,7 @@ if (!token && (publicUrl || hostnames.some((h) => !['127.0.0.1', '::1', 'localho
 const sweep = () => {
   const n = store.sweepStale(staleHours);
   if (n) console.log(`[spine] marked ${n} stale agent(s) offline`);
+  store.pruneFocus(30);
 };
 sweep();
 setInterval(sweep, 15 * 60_000).unref();

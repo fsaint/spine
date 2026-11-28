@@ -10,6 +10,8 @@ import type {
   Terminal,
   TodoStatus,
   TodoView,
+  Usage,
+  UsageBucket,
 } from './types.js';
 import { loadConfig, type SpineConfig } from './config.js';
 
@@ -96,6 +98,12 @@ export class SpineClient {
     terminal?: Terminal;
   }) {
     return this.call<{ agent: AgentView }>('PATCH', '/agents/self', body);
+  }
+  postUsage(buckets: UsageBucket[]) {
+    return this.call<{ accepted: number }>('POST', '/usage', { buckets });
+  }
+  usage(days?: number) {
+    return this.call<Usage>('GET', days === undefined ? '/usage' : `/usage?days=${days}`);
   }
   me() {
     return this.call<{ agent: AgentView; project: Project }>('GET', '/agents/self');
