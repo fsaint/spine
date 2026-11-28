@@ -196,6 +196,7 @@ Spine measures how long each iTerm2 split is the front tab, and `/spine-sort-tab
   - within a group, tabs go by their own time. Time follows the iTerm2 split, so restarting claude keeps a tab's time;
   - tabs with no Claude session go to the far right;
   - a window whose tabs changed mid-sort is skipped.
+- The first run of `/spine-sort-tabs` makes iTerm2 ask to allow the script (and macOS may ask for Automation permission). Approve, then run it again.
 - One-time setup: `python3 -m pip install --user iterm2`, then iTerm2 Settings, General, Magic, "Enable Python API". The command installs nothing itself.
 
 ## Deploying

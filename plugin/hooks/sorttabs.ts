@@ -80,9 +80,15 @@ except Exception:
 const PIP = 'Sort tabs needs the iterm2 Python package: run `python3 -m pip install --user iterm2`.'
 const API = 'Sort tabs could not reach iTerm2: turn on Settings > General > Magic > Enable Python API, then try again.'
 
-async function py($: $, ...args: string[]): Promise<{ exitCode: number; stdout: string }> {
+// API advice plus the first line of stderr, so a missing python3 or a traceback shows.
+function apiAdvice(stderr: string): string {
+  const line = stderr.split('\n').map((l) => l.trim()).find(Boolean)
+  return line ? `${API} (${line.slice(0, 120)})` : API
+}
+
+async function py($: $, ...args: string[]): Promise<{ exitCode: number; stdout: string; stderr: string }> {
   const r = await $.process.run(['python3', '-c', SORT_PY, ...args], { timeoutMs: 10_000 })
-  return { exitCode: r.exitCode, stdout: r.stdout }
+  return { exitCode: r.exitCode, stdout: r.stdout, stderr: r.stderr ?? '' }
 }
 
 async function get<T>($: $, c: Config, path: string): Promise<T> {
@@ -107,7 +113,7 @@ async function sortTabs($: $): Promise<string> {
   if (!home || !c) return "Spine isn't configured: run the Spine install first."
   const listed = await py($, 'list')
   if (listed.exitCode === 2) return PIP
-  if (listed.exitCode !== 0) return API
+  if (listed.exitCode !== 0) return apiAdvice(listed.stderr)
   const windows = JSON.parse(listed.stdout) as ListedWindow[]
   const [usage, snap] = await Promise.all([get<Usage>($, c, '/usage?days=7'), get<{ directory?: { id: string; project_id: string }[] }>($, c, '/api/snapshot')])
   const projectOf: Record<string, string> = {}
@@ -129,7 +135,7 @@ async function sortTabs($: $): Promise<string> {
   if (!n) return 'Tabs already in order'
   const applied = await py($, 'apply', JSON.stringify(orders))
   if (applied.exitCode === 2) return PIP
-  if (applied.exitCode !== 0) return API
+  if (applied.exitCode !== 0) return apiAdvice(applied.stderr)
   // Count what iTerm2 says it moved: a window whose tabs changed since the list is skipped.
   let done: string[] = []
   try {

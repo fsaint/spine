@@ -51,7 +51,7 @@ export const ProgressSchema = z.object({ message: z.string().min(1) });
 export const BUCKET_SECONDS = 10;
 export const UsageBucketSchema = z.object({
   bucket: z.number().int(),
-  agent_id: z.string().min(1),
+  agent_id: z.string().min(1).max(100),
   term_id: z.string().min(1).max(100).nullish(),
 });
 export const PostUsageSchema = z.object({ buckets: z.array(UsageBucketSchema).max(500) });

@@ -90,13 +90,13 @@ function world(on: On) {
     throw new Error('ENOENT')
   })
   on('process.run', (_, e) => {
-    const out = (stdout: string, exitCode = 0) => ({ value: { exitCode, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } })
+    const out = (stdout: string, exitCode = 0, stderr = '') => ({ value: { exitCode, stdout, stderr, isStdoutTruncated: false, isStderrTruncated: false } })
     if (e.argv[0] === 'ps') {
       const n = { 'tty-S1': 1, 'tty-S2': 2, 'tty-H1': 3 }[e.argv[2]]
       return out(n ? `${n} /usr/bin/claude` : '')
     }
     if (e.argv[0] === 'python3') {
-      if (pyExit) return out('', pyExit)
+      if (pyExit) return out('', pyExit, pyExit === 3 ? '\n  python3: command not found\nmore' : '')
       if (e.argv[3] === 'list') return out(JSON.stringify(listed))
       applied.push(e.argv[4])
       return out(applyOut ?? JSON.stringify({ windows: 1, applied: ['w1'] }))
@@ -132,6 +132,7 @@ test('/spine-sort-tabs maps python exit codes to advice', async ($, on) => {
   expect((await $.command.run({ command: 'spine-sort-tabs', args: '' })).text).toContain('python3 -m pip install --user iterm2')
   pyExit = 3
   expect((await $.command.run({ command: 'spine-sort-tabs', args: '' })).text).toContain('Enable Python API')
+  expect((await $.command.run({ command: 'spine-sort-tabs', args: '' })).text).toContain('(python3: command not found)')
 })
 
 test('/spine-sort-tabs without config says so', async ($, on) => {

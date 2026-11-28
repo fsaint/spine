@@ -587,6 +587,11 @@ describe('usage', () => {
     expect(store.listProjects()[0].paused_at).toBeTruthy();
   });
 
+  it('rejects an over-long agent_id', async () => {
+    const a1 = await agent('a1');
+    await expect(a1.postUsage([{ bucket: B, agent_id: 'x'.repeat(101) }])).rejects.toMatchObject({ status: 400 });
+  });
+
   it('rejects bad days', async () => {
     const a1 = await agent('a1');
     for (const d of ['0', '31', 'x']) {
