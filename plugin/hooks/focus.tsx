@@ -5,7 +5,7 @@ import type { Focus, FocusAgent, FocusArtifact, FocusCache, FocusMcp, FocusSkill
 import { bannerLines, bannerName } from './banner'
 import { declareTerminal, registerTerminal } from './terminal'
 import { isWakeOn, registerWake, setWake, startWake } from './wake'
-import { FLUSH_MS, Meter, flush, measure } from './usage'
+import { BUCKET_MS, FLUSH_MS, Meter, flush, measure } from './usage'
 
 // The focus pane: follows the focused iTerm2 tab and shows its Spine session
 // and the newest artifacts in its project.
@@ -694,8 +694,10 @@ async function poll($: $) {
     const snapPath = `${h}/.config/spine/snapshot.json`
     const mcpOf = async (id: string | null) => (id ? await readJson<McpCache>($, `${h}/.config/spine/mcp/${id}.json`) : null)
     const wakeOf = async (id: string | null) => !!id && (await isWakeOn($, h, id))
+    const pane = (await $.ui.panes()).find(p => p.id === PANE)
+    // An undrawn pane only counts time in front, so it probes at half a bucket.
     let f = await readJson<FocusCache>($, focusPath)
-    if (!f || stale(f.probedAt, now, PROBE_MS)) {
+    if (!f || stale(f.probedAt, now, pane?.isPlaced ? PROBE_MS : BUCKET_MS / 2)) {
       f = await probe($, h, f, now)
       await writeJson($, focusPath, f)
     }
@@ -706,7 +708,6 @@ async function poll($: $) {
       lastFlush = now
       void loadConfig($).then(c => flush($, c, meter)).catch(() => undefined)
     }
-    const pane = (await $.ui.panes()).find(p => p.id === PANE)
     if (!pane?.isPlaced) return
     // Draw from what is cached first; fetch after, off the switch path.
     const snap = await readJson<SnapshotCache>($, snapPath)

@@ -204,13 +204,20 @@ test('follows the focused tab to its Spine session', async ($, on) => {
   shown = await texts($)
   expect(shown).toContain('no Claude session in this tab')
   expect(shown).not.toContain('mail sweep')
+})
 
-  // A pane that isn't drawn still probes (to count time in front) but draws nothing.
-  w.placed = false
-  const drawnBefore = (await texts($)).length
-  await clock.advance(4500)
-  expect(probes).toBeGreaterThan(0)
-  expect((await texts($)).length).toBe(drawnBefore)
+test('a pane not placed reprobes at most every 5 s', async ($, on) => {
+  world(on, { front: 'iTerm2', tty: '/dev/ttys003', ps: '  202 claude\n', sessions: { '202': 'agent-a' }, placed: false })
+  const clock = mock.clock(on)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await clock.advance(500)
+  await clock.settle()
+  const first = probes
+  expect(first).toBeGreaterThan(0)
+  await clock.advance(4000)
+  expect(probes).toBe(first)
+  await clock.advance(1500)
+  expect(probes).toBeGreaterThan(first)
 })
 
 test('counts with the pane not placed', async ($, on) => {

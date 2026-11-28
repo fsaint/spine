@@ -14,8 +14,6 @@ export const IDLE_MS = 120_000
 export const FLUSH_MS = 60_000
 /** The most buckets kept while Spine is unreachable: 30 minutes. */
 export const KEEP = 180
-/** The most one POST /usage takes. */
-const MAX_POST = 500
 
 export type Bucket = { bucket: number; agent_id: string; term_id: string | null }
 
@@ -38,6 +36,8 @@ export class Meter {
     if (this.last === b.bucket) return false
     this.last = b.bucket
     this.buf.push(b)
+    // Unsent buckets never pile up past KEEP, config or no config.
+    if (this.buf.length > KEEP) this.buf = this.buf.slice(-KEEP)
     return true
   }
 
@@ -86,7 +86,8 @@ export async function flush($: $, cfg: { url: string; token: string } | null, me
     const r = await $.http.fetch(`${cfg.url.replace(/\/+$/, '')}/usage`, {
       method: 'POST',
       headers: { authorization: `Bearer ${cfg.token}`, 'content-type': 'application/json' },
-      body: JSON.stringify({ buckets: all.slice(-MAX_POST) }),
+      // KEEP is under the 500 one POST /usage takes, so all of it goes.
+      body: JSON.stringify({ buckets: all }),
     })
     // Spine drops what it can't place itself, so any 2xx clears the buffer.
     if (r.status < 200 || r.status >= 300) meter.restore(all)

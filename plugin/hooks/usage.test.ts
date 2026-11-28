@@ -123,3 +123,16 @@ test('flush keeps buckets when the post fails', async () => {
   await flush($, cfg, m)
   expect(m.size()).toBe(0)
 })
+
+test('the buffer holds the newest KEEP with no config to send to', async () => {
+  reset()
+  const m = new Meter()
+  for (let i = 0; i < 200; i++) m.add(b(i))
+  expect(m.size()).toBe(KEEP)
+  await flush($, null, m)
+  expect(m.size()).toBe(KEEP)
+  expect(posts).toHaveLength(0)
+  const kept = m.take()
+  expect(kept[0]).toEqual(b(200 - KEEP))
+  expect(kept.at(-1)).toEqual(b(199))
+})
