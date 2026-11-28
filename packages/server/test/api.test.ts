@@ -534,6 +534,16 @@ describe('usage', () => {
     expect(r.accepted).toBe(1);
   });
 
+  it('snapshot carries 7-day usage', async () => {
+    const a1 = await agent('a1');
+    await a1.postUsage([
+      { bucket: B, agent_id: 'a1', term_id: 'T1' },
+      { bucket: B - 1, agent_id: 'a1', term_id: 'T1' },
+    ]);
+    const snap = (await (await a1.raw('GET', '/api/snapshot')).json()) as any;
+    expect(snap.usage.projects[0]).toMatchObject({ name: 'spine', seconds: 20 });
+  });
+
   it('aggregates by project, agent and term over days', async () => {
     const a1 = await agent('a1');
     const a2 = await agent('a2', { cwd: '/Users/f/git/helm', remote: 'git@github.com:fsaint/helm.git' });

@@ -74,7 +74,10 @@ export const DASHBOARD_HTML = /* html */ `<!doctype html>
     <div id="messages"></div>
   </section>
   <div class="grid2">
-    <section><h2>Projects &amp; agents</h2><div id="projects"></div></section>
+    <div style="display:grid;gap:16px;align-content:start;min-width:0">
+      <section><h2>Projects &amp; agents</h2><div id="projects"></div></section>
+      <section><h2>Most used, last 7 days</h2><div id="usage"></div></section>
+    </div>
     <section><h2>Recent progress</h2><div id="progress"></div></section>
   </div>
   <section><h2>Requests</h2>
@@ -165,6 +168,16 @@ function render() {
         '<span class="muted">' + esc(a.current_task || a.last_progress || '') + '</span>' +
         '<span class="muted">' + ago(a.last_seen) + '</span></div>').join('') + '</div>';
   }).join('') : '<div class="empty">No live agents.</div>';
+
+  const dur = (sec) => { const m = Math.floor(sec / 60); return m >= 60 ? Math.floor(m / 60) + 'h ' + (m % 60) + 'm' : m + 'm'; };
+  const use = state.usage || { projects: [], agents: [] };
+  const agentSecs = new Map(use.agents.map((u) => [u.agent_id, u.seconds]));
+  $('usage').innerHTML = use.projects.length ? use.projects.map((p) =>
+    '<div class="project"><h3>' + esc(p.name) + ' <span class="muted">· ' + dur(p.seconds) + '</span></h3>' +
+    state.agents.filter((a) => a.project_id === p.project_id && agentSecs.get(a.id))
+      .sort((a, b) => agentSecs.get(b.id) - agentSecs.get(a.id))
+      .map((a) => '<div class="row"><span class="name">' + esc(a.session_name || a.id.slice(0, 8)) + '</span><span class="muted">' + dur(agentSecs.get(a.id)) + '</span></div>').join('') +
+    '</div>').join('') : '<div class="empty">No focus time yet.</div>';
 
   $('progress').innerHTML = state.progress.length ? state.progress.map((p) =>
     '<div class="row"><span class="muted">' + ago(p.created_at) + '</span><span class="name">' + projectName(p.project_id) +

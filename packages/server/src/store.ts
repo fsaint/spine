@@ -835,6 +835,7 @@ export class Store {
           n: number;
         }
       ).n,
+      usage: this.usage(7),
       // Every agent ever seen, so messages from ended sessions still show a name.
       directory: this.db.prepare('SELECT id, session_name, project_id, host, status, kind, terminal_app, terminal_tab FROM agents').all() as Pick<
         Agent,
