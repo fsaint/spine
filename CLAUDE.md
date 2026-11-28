@@ -28,6 +28,7 @@ Every markdown file in this repo is linked here and from the README. Add new doc
 - `packages/hooks/src/hook.ts`: one entry point per hook event. It must fail open and always exit 0.
 - `packages/mcp/src/server.ts`: the `spine_*` tools; a thin wrapper over `SpineClient`.
 - `plugin/hooks/focus.tsx`: the focus pane, a Claude Code hooks module (not bundled). Test with `claude plugin test plugin`.
+- `plugin/hooks/terminal.ts`: the terminal pane, registered from `focus.tsx`. An iTerm2 split the agent pastes one command line into; it must never press Enter.
 
 ## Rules
 

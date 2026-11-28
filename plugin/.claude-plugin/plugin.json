@@ -1,6 +1,6 @@
 {
   "name": "spine",
-  "version": "0.1.12",
+  "version": "0.1.23",
   "description": "Connects Claude Code sessions to Spine: registration, sibling awareness, progress, delegated requests, artifacts, and waiting-on-you tracking.",
   "author": { "name": "Felipe Saint-Jean" },
   "types": "./types/index.d.ts"

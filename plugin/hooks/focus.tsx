@@ -1,8 +1,10 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface as $, Register } from 'claude-code'
 
-import type { Focus, FocusAgent, FocusArtifact, FocusCache, SnapshotCache } from '../types'
+import type { Focus, FocusAgent, FocusArtifact, FocusCache, FocusMcp, FocusSkillGroup, FocusSkills, FocusUse, FocusView, McpCache, Scope, ScopeFilter, SnapshotCache, Uses } from '../types'
 import { bannerLines, bannerName } from './banner'
+import { declareTerminal, registerTerminal } from './terminal'
+import { isWakeOn, registerWake, setWake, startWake } from './wake'
 
 // The focus pane: follows the focused iTerm2 tab and shows its Spine session
 // and the newest artifacts in its project.
@@ -12,6 +14,8 @@ import { bannerLines, bannerName } from './banner'
 // module, so they share two caches under ~/.config/spine/:
 //   focus.json     which agent is focused; reprobed when older than PROBE_MS
 //   snapshot.json  agents and artifacts from /api/snapshot; refreshed every SNAP_MS
+// Each session also publishes its own MCP servers to mcp/<session>.json, drawn
+// or not, since only it can list them and any pane may come to show it.
 // Whoever finds a cache stale refreshes it, the rest just read it. A switch is
 // drawn from snapshot.json, so no request sits between a tab switch and the
 // pane. A session whose pane is not drawn does nothing. Every step fails
@@ -25,15 +29,39 @@ const PROBE_MS = 400
 const SNAP_MS = 4000
 /** ...or after this long when it lacks the focused agent. */
 const MISS_MS = 1000
-const EMPTY: Focus = { agent: null, artifacts: [], note: null, updatedAt: null }
+/** A session publishes its MCP servers this often; servers connect over the first seconds of a session. */
+const MCP_MS = 10000
+/** The order a press on a list's heading steps through. */
+const FILTERS: ScopeFilter[] = ['all', 'here', 'global']
+/** A session counts its skills this often: they change only when a plugin or a skill file does. */
+const SKILLS_MS = 60000
+/** How many uses a session keeps, and how many the pane lists. */
+const RECENT_KEPT = 12
+const RECENT_SHOWN = 5
+const EMPTY: Focus = { agent: null, artifacts: [], note: null, mcp: [], skills: null, recent: [], dirs: [], wake: false, updatedAt: null }
 
 // Change the tag when Focus's fields change: it declines what an earlier version stored.
-const focus = atom({ plugin: 'spine', key: 'focus' } as const, EMPTY, { shape: 'focus-1' })
+const focus = atom({ plugin: 'spine', key: 'focus' } as const, EMPTY, { shape: 'focus-8' })
+
+// What this session used, kept across reloads of the plugin. Change the tag when Uses's fields change.
+const uses = atom({ plugin: 'spine', key: 'uses' } as const, { mcp: {}, skills: {} } as Uses, { shape: 'uses-1' })
+
+// What the person opened in the pane. Change the tag when FocusView's fields change.
+const view = atom({ plugin: 'spine', key: 'view' } as const, { open: null, allMcp: false, allSkills: false, filter: 'all', confirm: null, moved: null } as FocusView, { shape: 'view-2' })
 
 let probing = false
 let fetching = false
 let config: { url: string; token: string } | null = null
 let homeDir: string | null = null
+let mcpAt: number | undefined
+let mcpSent: string | null = null
+let skillsAt: number | undefined
+let skillsRead: SkillsRead | null = null
+let scopes: Map<string, ScopeInfo> = new Map()
+/** The servers turned off for the session's project, by the names /mcp lists them under. */
+let offHere: string[] = []
+/** What the scopes were read for: the servers, skills and directories listed, and the last move's stamp. */
+let scopesFor: string | null = null
 
 async function sh($: $, argv: string[]): Promise<string | null> {
   try {
@@ -130,12 +158,480 @@ async function fetchSnapshot($: $, path: string, targetId: string | null, now: n
   await writeJson($, path, next)
 }
 
-function compose(f: FocusCache, snap: SnapshotCache | null): Focus {
+/** What a server that still needs a sign-in offers in place of its tools. */
+const AUTH_TOOLS = new Set(['authenticate', 'complete_authentication'])
+
+/**
+ * The MCP servers behind a tool list, in the order first seen: `mcp__<server>__<tool>`.
+ * A server is only known by its tools, so one that failed to connect is not listed.
+ * One whose only tools are the sign-in pair is waiting on authentication.
+ */
+export function mcpServers(tools: readonly string[]): FocusMcp[] {
+  const out = new Map<string, { tools: number; other: number }>()
+  for (const tool of tools) {
+    const m = /^mcp__(.+?)__(.*)$/.exec(tool)
+    if (!m?.[1]) continue
+    const seen = out.get(m[1]) ?? { tools: 0, other: 0 }
+    out.set(m[1], { tools: seen.tools + 1, other: seen.other + (AUTH_TOOLS.has(m[2] ?? '') ? 0 : 1) })
+  }
+  return [...out].map(([name, n]) => (n.other === 0 ? { name, tools: 0, needsAuth: true as const } : { name, tools: n.tools }))
+}
+
+/** Each server's tools by name, without the `mcp__<server>__` prefix, in the order listed. */
+export function mcpTools(tools: readonly string[]): Record<string, string[]> {
+  const out: Record<string, string[]> = {}
+  for (const tool of tools) {
+    const m = /^mcp__(.+?)__(.*)$/.exec(tool)
+    if (m?.[1]) (out[m[1]] ??= []).push(m[2] ?? '')
+  }
+  return out
+}
+
+/** A server's name as the pane shows it: `claude_ai_Seer_Helm` -> `Seer Helm`, `plugin_spine_spine` -> `spine`, `plugin_helm_helm-root` -> `helm-root`. */
+export function mcpLabel(name: string): string {
+  const hosted = /^claude_ai_(.+)$/.exec(name)
+  if (hosted?.[1]) return hosted[1].replace(/_/g, ' ')
+  const plugin = /^plugin_(.+)$/.exec(name)
+  if (!plugin?.[1]) return name
+  // plugin_<plugin>_<server>: the server is usually named for its plugin, so the plugin is dropped.
+  const rest = plugin[1]
+  for (let i = rest.indexOf('_'); i > 0; i = rest.indexOf('_', i + 1)) {
+    if (rest.slice(i + 1).startsWith(rest.slice(0, i))) return rest.slice(i + 1)
+  }
+  return rest
+}
+
+/** `name` is the server or group the line stands for; `more` marks the `+N more` line. */
+export type McpLine = { text: string; isProject: boolean; isOff: boolean; name?: string; more?: true }
+
+/** The names listed under an opened row: one wrapped, indented run of at most `max` lines. */
+export function openLines(names: readonly string[] | undefined, columns: number, max: number): string[] {
+  if (!names) return ['  not listed by that session yet']
+  if (!names.length) return ['  none']
+  // A comma stays with its name; a name is never joined to the next.
+  return wrapLines(names.join(', '), Math.max(8, columns - 2), max).map(l => `  ${l.replace(/\u0001/g, ' ')}`)
+}
+
+/** A server's tools as its opened row lists them: those called first, most called first, each with its `×N`. */
+export function toolNames(m: FocusMcp | undefined): string[] | undefined {
+  const used = m?.used ?? {}
+  // \u0001 keeps the count on its name's line; openLines() draws it as a space.
+  return m?.list && [...m.list].sort((a, b) => (used[b] ?? 0) - (used[a] ?? 0)).map(t => (used[t] ? `${t}\u0001×${used[t]}` : t))
+}
+
+/** One use as the pane lists it: `08:03:32  spine · spine_whoami`, `08:03:40  Bash`, `08:04:02  skill humanizer`. */
+export function useLine(u: FocusUse): string {
+  const d = new Date(u.at)
+  const time = [d.getHours(), d.getMinutes(), d.getSeconds()].map(n => String(n).padStart(2, '0')).join(':')
+  const m = u.kind === 'tool' ? /^mcp__(.+?)__(.*)$/.exec(u.name) : null
+  return `${time}  ${u.kind === 'skill' ? `skill ${u.name}` : m?.[1] ? `${mcpLabel(m[1])} · ${m[2]}` : u.name}`
+}
+
+/** The scopes that belong to the session's project; the rest follow the user everywhere. */
+const HERE: ReadonlySet<Scope> = new Set<Scope>(['local', 'project', 'plugin·project', 'plugin·local'])
+/** The order the pane lists scopes in: the project's own first. */
+const SCOPE_RANK: Scope[] = ['local', 'project', 'plugin·local', 'plugin·project', 'user', 'plugin', 'claude.ai', 'policy', 'mcp', 'built-in', 'other', 'global']
+const rankOf = (scope: Scope | undefined) => (scope ? SCOPE_RANK.indexOf(scope) : SCOPE_RANK.length)
+/** What a row says of its scope: nothing for what an earlier version called global. */
+const scopeTag = (scope: Scope | undefined) => (scope && scope !== 'global' && scope !== 'other' ? scope : '')
+
+/** Whether `scope` passes `filter`; one an earlier version wrote as global counts as global. */
+export function inFilter(scope: Scope | undefined, filter: ScopeFilter): boolean {
+  return filter === 'all' || (filter === 'here') === HERE.has(scope ?? 'global')
+}
+
+/**
+ * One line per server: the name, then the tool counts in one right-aligned column, then its
+ * scope. The project's own come first and those waiting on a sign-in last. At most `max` lines
+ * of `columns`; the last says how many more there are.
+ */
+export function mcpLines(servers: readonly FocusMcp[], max: number, columns = 80): McpLine[] {
+  const rank = (m: FocusMcp) => (m.off ? SCOPE_RANK.length + 2 : m.needsAuth ? SCOPE_RANK.length + 1 : rankOf(m.scope))
+  const sorted = [...servers].sort((a, b) => rank(a) - rank(b))
+  const shown = sorted.length <= max ? sorted : sorted.slice(0, Math.max(0, max - 1))
+  const tag = (m: FocusMcp) => [scopeTag(m.scope), m.off ? 'off here' : m.needsAuth ? 'sign in' : ''].filter(Boolean).join(' · ')
+  const count = (m: FocusMcp) => (m.needsAuth || m.off ? '–' : String(m.tools))
+  const countWidth = Math.max(0, ...shown.map(m => count(m).length))
+  // The calls made to it this session, in a column of their own; none when nothing was called.
+  const used = (m: FocusMcp) => (m.uses ? `×${m.uses}` : '')
+  const usedWidth = Math.max(0, ...shown.map(m => used(m).length))
+  const after = (m: FocusMcp) => `${usedWidth ? `  ${used(m).padStart(usedWidth)}` : ''}${tag(m) ? `  ${tag(m)}` : ''}`.trimEnd()
+  const afterWidth = Math.max(0, ...shown.map(m => after(m).length))
+  // The name column is as wide as the longest name, or what the pane leaves it.
+  const nameWidth = Math.min(Math.max(1, ...shown.map(m => mcpLabel(m.name).length)), Math.max(4, columns - 2 - countWidth - afterWidth))
+  const lines = shown.map(m => {
+    const label = mcpLabel(m.name)
+    const name = label.length > nameWidth ? `${label.slice(0, nameWidth - 1)}…` : label.padEnd(nameWidth)
+    return { text: `${name}  ${count(m).padStart(countWidth)}${after(m)}`, isProject: HERE.has(m.scope ?? 'global'), isOff: !!m.needsAuth || !!m.off, name: m.name }
+  })
+  return shown.length === sorted.length ? lines : [...lines, { text: `+${sorted.length - shown.length} more`, isProject: false, isOff: false, more: true as const }]
+}
+
+/** What the pane calls the place a skill comes from, when that is not a plugin. */
+const SKILL_SOURCES: Record<string, Scope> = { userSettings: 'user', projectSettings: 'project', policySettings: 'policy', syncedSkills: 'claude.ai', 'built-in': 'built-in', bundled: 'built-in', mcp: 'mcp' }
+
+/**
+ * The session's skills counted by where they come from: each plugin by its name, then
+ * `user`, `project`, `built-in`, `claude.ai`, `mcp`. A plugin's scope is its install
+ * scope, as serverScopes() names it. `total` is the session's own count, which is larger
+ * than the groups' sum when the listing left some out.
+ */
+export function skillGroups(skills: readonly { source: string; pluginName?: string; name?: string }[], total: number, scopes: ReadonlyMap<string, ScopeInfo> = new Map()): FocusSkills {
+  const counts = new Map<string, FocusSkillGroup>()
+  for (const s of skills) {
+    const name = s.pluginName ?? SKILL_SOURCES[s.source] ?? s.source
+    const scope: Scope = s.pluginName ? (scopes.get(`plugin_${toolName(s.pluginName)}_`)?.scope ?? 'plugin') : (SKILL_SOURCES[s.source] ?? 'other')
+    const seen = counts.get(name)
+    // A plugin's skill is listed as `<plugin>:<skill>`; under the plugin's own row the prefix says nothing.
+    const own = s.name === undefined ? undefined : s.pluginName && s.name.startsWith(`${s.pluginName}:`) ? s.name.slice(s.pluginName.length + 1) : s.name
+    const list = own === undefined ? seen?.list : [...(seen?.list ?? []), own]
+    counts.set(name, { name, count: (seen?.count ?? 0) + 1, scope, ...(list ? { list } : {}) })
+  }
+  return { total: Math.max(total, skills.length), groups: [...counts.values()] }
+}
+
+/** One line per group of skills, as mcpLines() draws servers: the project's own first, then the largest. */
+export function skillLines(skills: FocusSkills | null, max: number, columns = 80): McpLine[] {
+  const groups = [...(skills?.groups ?? [])].sort((a, b) => Number(HERE.has(b.scope ?? 'global')) - Number(HERE.has(a.scope ?? 'global')) || b.count - a.count)
+  const shown = groups.length <= max ? groups : groups.slice(0, Math.max(0, max - 1))
+  // A group named for its scope (`user`, `project`, `claude.ai`) says it already.
+  const tag = (g: FocusSkillGroup) => (scopeTag(g.scope) === g.name ? '' : scopeTag(g.scope))
+  const countWidth = Math.max(0, ...shown.map(g => String(g.count).length))
+  const tagWidth = Math.max(0, ...shown.map(g => (tag(g) ? tag(g).length + 2 : 0)))
+  const nameWidth = Math.min(Math.max(1, ...shown.map(g => g.name.length)), Math.max(4, columns - 2 - countWidth - tagWidth))
+  const lines = shown.map(g => {
+    const name = g.name.length > nameWidth ? `${g.name.slice(0, nameWidth - 1)}…` : g.name.padEnd(nameWidth)
+    return { text: `${name}  ${String(g.count).padStart(countWidth)}${tag(g) ? `  ${tag(g)}` : ''}`, isProject: HERE.has(g.scope ?? 'global'), isOff: false, name: g.name }
+  })
+  return shown.length === groups.length ? lines : [...lines, { text: `+${groups.length - shown.length} more`, isProject: false, isOff: false, more: true as const }]
+}
+
+/** A server's name as its tools spell it: what is not a letter, digit, _ or - becomes _. */
+const toolName = (server: string) => server.replace(/[^a-zA-Z0-9_-]/g, '_')
+
+const keys = (v: unknown) => (v && typeof v === 'object' ? Object.keys(v as object) : [])
+const at = (v: unknown, k: string): unknown => (v && typeof v === 'object' ? (v as Record<string, unknown>)[k] : undefined)
+/** A server config that carries values a committed file should not: `env` or `headers` with anything in them. */
+const hasSecrets = (config: unknown) => keys(at(config, 'env')).length > 0 || keys(at(config, 'headers')).length > 0
+
+/** Where one server is set up, and its key in that file when the pane can move it. */
+export type ScopeInfo = { scope: Scope; key?: string; secrets?: true }
+
+/**
+ * Each server's scope, by the name its tools carry. `user` is the top level of
+ * `~/.claude.json`, `project` the project's `.mcp.json`, `local` the project's entry in
+ * `~/.claude.json`; a name in more than one goes to the nearest, as Claude Code does
+ * (local, then project, then user). A plugin installed for the project alone is kept as a
+ * `plugin_<plugin>_` prefix, matched in scoped().
+ */
+export function serverScopes(dirs: readonly string[], mcpJson: readonly unknown[], claudeJson: unknown, installed: unknown): Map<string, ScopeInfo> {
+  const out = new Map<string, ScopeInfo>()
+  const add = (servers: unknown, scope: Scope) => {
+    for (const key of keys(servers)) out.set(toolName(key), { scope, key, ...(hasSecrets(at(servers, key)) ? { secrets: true as const } : {}) })
+  }
+  add(at(claudeJson, 'mcpServers'), 'user')
+  for (const file of mcpJson) add(at(file, 'mcpServers'), 'project')
+  for (const dir of dirs) add(at(at(at(claudeJson, 'projects'), dir), 'mcpServers'), 'local')
+  const plugins = at(installed, 'plugins')
+  for (const id of keys(plugins)) {
+    const entries = at(plugins, id)
+    const here = Array.isArray(entries) ? entries.find(e => at(e, 'scope') !== 'user' && dirs.includes(String(at(e, 'projectPath') ?? ''))) : undefined
+    if (here) out.set(`plugin_${toolName(id.split('@')[0] ?? id)}_`, { scope: at(here, 'scope') === 'local' ? 'plugin·local' : 'plugin·project' })
+  }
+  return out
+}
+
+/** `servers` with each one's scope from serverScopes(), and the key to move it by when it can be moved. */
+export function scoped(servers: readonly FocusMcp[], scopes: ReadonlyMap<string, ScopeInfo>): FocusMcp[] {
+  const prefixes = [...scopes].filter(([p]) => p.startsWith('plugin_') && p.endsWith('_'))
+  return servers.map(m => {
+    const own = scopes.get(m.name)
+    if (own) return { ...m, scope: own.scope, ...(own.key ? { key: own.key } : {}), ...(own.secrets ? { secrets: true as const } : {}) }
+    const plugin = prefixes.find(([p]) => m.name.startsWith(p))?.[1].scope
+    return { ...m, scope: plugin ?? (m.name.startsWith('plugin_') ? 'plugin' : m.name.startsWith('claude_ai_') ? 'claude.ai' : 'other') }
+  })
+}
+
+/** The session's root and working directory, the root first. */
+async function sessionDirs($: $): Promise<string[]> {
+  return [...new Set([await $.session.root().catch(() => ''), await $.session.cwd().catch(() => '')].filter(Boolean))]
+}
+
+/** Reads the three config files and answers each server's scope; an unreadable file counts for nothing. */
+async function readScopes($: $, h: string, dirs: readonly string[]): Promise<{ scopes: Map<string, ScopeInfo>; off: string[] }> {
+  const mcpJson = await Promise.all(dirs.map(d => readJson<unknown>($, `${d}/.mcp.json`)))
+  const claudeJson = await readJson<unknown>($, `${h}/.claude.json`)
+  const scopes = serverScopes(dirs, mcpJson, claudeJson, await readJson<unknown>($, `${h}/.claude/plugins/installed_plugins.json`))
+  return { scopes, off: disabledHere(dirs, claudeJson) }
+}
+
+/** A claude.ai connector's name as /mcp lists it, from the name its tools carry: `claude_ai_Seer_Helm` → `claude.ai Seer Helm`. */
+export function connectorName(server: string): string | undefined {
+  return server.startsWith('claude_ai_') ? `claude.ai ${server.slice('claude_ai_'.length).replace(/_/g, ' ')}` : undefined
+}
+
+/** The servers /mcp turned off for the projects at `dirs`: `disabledMcpServers` in their entries of ~/.claude.json. */
+export function disabledHere(dirs: readonly string[], claudeJson: unknown): string[] {
+  const out = new Set<string>()
+  for (const dir of dirs) {
+    const list = at(at(at(claudeJson, 'projects'), dir), 'disabledMcpServers')
+    if (Array.isArray(list)) for (const name of list) if (typeof name === 'string') out.add(name)
+  }
+  return [...out]
+}
+
+/**
+ * `servers` with each claude.ai connector's /mcp name, and a row for each connector turned
+ * off for the project: off, it gives no tools, so the session's tool list can't show it.
+ */
+export function withConnectors(servers: readonly FocusMcp[], off: readonly string[]): FocusMcp[] {
+  // One turned off while this session runs stays connected here until it restarts: off all the same.
+  const named = servers.map(m => {
+    const display = connectorName(m.name)
+    return display ? { ...m, display, ...(off.includes(display) ? { off: true as const } : {}) } : m
+  })
+  const connected = new Set(named.map(m => m.name))
+  const offRows = off
+    .filter(d => d.startsWith('claude.ai ') && !connected.has(toolName(d)))
+    .map(d => ({ name: toolName(d), tools: 0, scope: 'claude.ai' as const, display: d, off: true as const }))
+  return [...named, ...offRows]
+}
+
+/**
+ * ~/.claude.json with `display` turned off (or back on) for the project at `dir`, as /mcp
+ * does it: the name in or out of that project's `disabledMcpServers`. Nothing else changes.
+ * Null when the file has no entry for that project.
+ */
+export function withConnectorOff(claudeJson: unknown, dir: string, display: string, isOff: boolean): Record<string, unknown> | null {
+  const project = at(at(claudeJson, 'projects'), dir)
+  if (!project || typeof project !== 'object') return null
+  const was = at(project, 'disabledMcpServers')
+  const list = (Array.isArray(was) ? was : []).filter(n => n !== display)
+  const next = { ...(project as Record<string, unknown>), disabledMcpServers: isOff ? [...list, display] : list }
+  const root = claudeJson as Record<string, unknown>
+  return { ...root, projects: { ...(root.projects as Record<string, unknown>), [dir]: next } }
+}
+
+/**
+ * Turns a claude.ai connector off or on for the session's project, and says how it went.
+ * The CLI has no command for it, so the file is written here: read just before, only
+ * `disabledMcpServers` changed, and put in place with one rename. The text is read twice
+ * around the change and the write skipped when Claude Code wrote it between: tried again.
+ */
+async function toggleConnector($: $, display: string, dirs: readonly string[], isOff: boolean): Promise<string> {
+  try {
+    const h = await home($)
+    const root = dirs[0]
+    if (!h || !root) return "can't tell which project this session is in"
+    const path = `${h}/.claude.json`
+    for (let i = 0; i < 3; i++) {
+      const text = await $.fs.read(path)
+      const next = withConnectorOff(JSON.parse(text), root, display, isOff)
+      if (!next) return `no entry for ${root} in ~/.claude.json`
+      if ((await $.fs.read(path)) !== text) continue
+      await $.fs.write(`${path}.spine-tmp`, JSON.stringify(next, null, 2))
+      const r = await $.process.run(['mv', '-f', `${path}.spine-tmp`, path], { timeoutMs: 5000 })
+      if (r.exitCode !== 0) return `failed: ${(r.stderr || r.stdout).trim().split('\n')[0] || `exit ${r.exitCode}`}`
+      await writeJson($, scopesStamp(h), { at: await $.clock.now() })
+      scopesFor = null
+      mcpAt = undefined
+      return isOff ? 'off here; new sessions in this project skip it (or /mcp now)' : 'on here; new sessions in this project load it (or /mcp now)'
+    }
+    return 'failed: ~/.claude.json kept changing; try again'
+  } catch (err) {
+    return `failed: ${err instanceof Error ? err.message : String(err)}`
+  }
+}
+
+/** The scopes a server or a skill can be moved between from the pane. */
+const MOVABLE: Record<'mcp' | 'skills', Scope[]> = { mcp: ['local', 'project', 'user'], skills: ['project', 'user'] }
+
+/** Where a row in `scope` can be moved to; none when the pane cannot move it. */
+export function moveTargets(kind: 'mcp' | 'skills', scope: Scope | undefined): Scope[] {
+  return scope && MOVABLE[kind].includes(scope) ? MOVABLE[kind].filter(s => s !== scope) : []
+}
+
+/** One move the pane can make: a server by its config key, or a skill by its folder; `remove` takes it out of every scope. */
+export type Move = { kind: 'mcp' | 'skills'; name: string; from: Scope; to: Scope | 'remove' }
+
+/**
+ * The commands that make `move`, or why it cannot be made. A server is added to its new
+ * scope with the CLI, then removed from the old one: the CLI, not this module, writes
+ * ~/.claude.json, which the running Claude Code writes too. `config` is the server's entry
+ * as its file holds it; `fromDir` the project the old entry belongs to; `root` the project
+ * a move to `project` or `local` lands in. A skill's folder is moved whole.
+ */
+export function moveCommands(move: Move, config: unknown, root: string, fromDir: string, home: string): { argv: string[]; cwd: string }[] | string {
+  const removing = move.to === 'remove'
+  const allowed = removing ? MOVABLE[move.kind].includes(move.from) : moveTargets(move.kind, move.from).includes(move.to as Scope)
+  if (!allowed) return removing ? `can't remove from ${move.from}` : `can't move ${move.from} to ${move.to}`
+  if (move.kind === 'mcp') {
+    if (!config || typeof config !== 'object') return `${move.name} not found in the ${move.from} config`
+    if (removing) return [{ argv: ['claude', 'mcp', 'remove', '-s', move.from, move.name], cwd: fromDir }]
+    return [
+      { argv: ['claude', 'mcp', 'add-json', '-s', move.to, move.name, JSON.stringify(config)], cwd: root },
+      { argv: ['claude', 'mcp', 'remove', '-s', move.from, move.name], cwd: fromDir },
+    ]
+  }
+  if (!/^[\w.-]+$/.test(move.name) || move.name.startsWith('.')) return `can't move a skill named ${move.name}`
+  const dir = (scope: Scope | 'remove') => `${scope === 'user' ? home : root}/.claude/skills`
+  // To the Trash, not deleted: Finder's Put Back undoes it.
+  if (removing) return [{ argv: ['/usr/bin/trash', `${dir(move.from)}/${move.name}`], cwd: root }]
+  return [
+    { argv: ['mkdir', '-p', dir(move.to)], cwd: root },
+    // -n: never over a skill of the same name already there.
+    { argv: ['mv', '-n', `${dir(move.from)}/${move.name}`, `${dir(move.to)}/${move.name}`], cwd: root },
+  ]
+}
+
+/** A server's entry in the file its scope names, and the project directory that entry belongs to. */
+async function serverConfig($: $, h: string, key: string, from: Scope, dirs: readonly string[]): Promise<{ config: unknown; dir: string }> {
+  const root = dirs[0] ?? ''
+  if (from === 'project') {
+    for (const d of dirs) {
+      const config = at(at(await readJson<unknown>($, `${d}/.mcp.json`), 'mcpServers'), key)
+      if (config) return { config, dir: d }
+    }
+    return { config: undefined, dir: root }
+  }
+  const claudeJson = await readJson<unknown>($, `${h}/.claude.json`)
+  if (from === 'user') return { config: at(at(claudeJson, 'mcpServers'), key), dir: root }
+  for (const d of dirs) {
+    const config = at(at(at(at(claudeJson, 'projects'), d), 'mcpServers'), key)
+    if (config) return { config, dir: d }
+  }
+  return { config: undefined, dir: root }
+}
+
+/** Says when a move last changed the config files, so every session reads its scopes again. */
+const scopesStamp = (h: string) => `${h}/.config/spine/scopes.json`
+/** Every server the pane removed, with its config, so it can be added back with `claude mcp add-json`. */
+const removedFile = (h: string) => `${h}/.config/spine/removed-mcp.json`
+type Removed = { at: number; name: string; scope: Scope; dir: string; config: unknown }
+
+/** Makes one move and says what came of it, in a few words for the pane. Never throws. */
+async function makeMove($: $, move: Move, dirs: readonly string[]): Promise<string> {
+  try {
+    const h = await home($)
+    const root = dirs[0]
+    if (!h || !root) return "can't tell which project this session is in"
+    const { config, dir } = move.kind === 'mcp' ? await serverConfig($, h, move.name, move.from, dirs) : { config: undefined, dir: root }
+    const steps = moveCommands(move, config, root, dir, h)
+    if (typeof steps === 'string') return steps
+    if (move.kind === 'skills') {
+      const skills = (scope: Scope) => `${scope === 'user' ? h : root}/.claude/skills/${move.name}`
+      if (!(await $.fs.exists(skills(move.from)).catch(() => false))) return `no folder ${skills(move.from)}`
+      if (move.to !== 'remove' && (await $.fs.exists(skills(move.to)).catch(() => true))) return `${skills(move.to)} is already there`
+    }
+    if (move.kind === 'mcp' && move.to === 'remove') {
+      // Kept before it goes: the config is all there is to add it back from.
+      const kept = (await readJson<Removed[]>($, removedFile(h))) ?? []
+      const entry: Removed = { at: await $.clock.now(), name: move.name, scope: move.from, dir, config }
+      await $.fs.write(removedFile(h), JSON.stringify([...(Array.isArray(kept) ? kept : []), entry], null, 2))
+    }
+    for (const step of steps) {
+      const r = await $.process.run(step.argv, { cwd: step.cwd, timeoutMs: 15000 })
+      if (r.exitCode !== 0) return `failed: ${(r.stderr || r.stdout).trim().split('\n')[0] || `exit ${r.exitCode}`}`
+    }
+    await writeJson($, scopesStamp(h), { at: await $.clock.now() })
+    scopesFor = null
+    mcpAt = undefined
+    if (move.to === 'remove') return move.kind === 'mcp' ? 'removed; its config is kept in ~/.config/spine/removed-mcp.json' : 'removed; its folder is in the Trash'
+    return `moved to ${move.to}; new sessions pick it up${move.kind === 'mcp' && move.to === 'project' ? ' (after approving it)' : ''}`
+  } catch (err) {
+    return `failed: ${err instanceof Error ? err.message : String(err)}`
+  }
+}
+
+type SkillsRead = { list: { source: string; pluginName?: string; name: string }[]; total: number }
+
+/** The session's skills as the context lists them, estimated locally: no request is sent. Null when it lists none. */
+async function readSkills($: $): Promise<SkillsRead | null> {
+  try {
+    const skills = (await $.session.usage({ breakdown: 'summary' })).context.breakdown?.skills
+    return skills ? { list: skills.skillFrontmatter.map(s => ({ source: s.source, pluginName: s.pluginName, name: s.name })), total: skills.totalSkills } : null
+  } catch {
+    return null
+  }
+}
+
+/** Counts one call of a tool, or one load of a skill, and has the next poll publish it. */
+async function used($: $, kind: FocusUse['kind'], name: string) {
+  try {
+    const at = await $.clock.now()
+    const bump = (counts: Record<string, number> | undefined, key: string) => ({ ...counts, [key]: (counts?.[key] ?? 0) + 1 })
+    const server = kind === 'tool' ? /^mcp__(.+?)__/.exec(name)?.[1] : undefined
+    await update($, uses, u => ({
+      mcp: server ? bump(u.mcp, server) : u.mcp,
+      skills: kind === 'skill' ? bump(u.skills, name) : u.skills,
+      tools: kind === 'tool' ? bump(u.tools, name) : (u.tools ?? {}),
+      recent: [{ at, kind, name }, ...(u.recent ?? [])].slice(0, RECENT_KEPT),
+    }))
+    // Published within one poll, not at the next MCP_MS.
+    mcpAt = undefined
+  } catch {
+    // a use not counted
+  }
+}
+
+/** The skills a session ran, as one wrapped line: `used: humanizer ×2, commit ×1`. */
+export function usedLines(skills: FocusSkills | null, columns: number, max: number): string[] {
+  const ran = skills?.used ?? []
+  if (!ran.length || max < 1) return []
+  // The count stays with its name across a line break.
+  return wrapLines(`used: ${ran.map(s => `${s.name}\u0001×${s.count}`).join(', ')}`, columns, max).map(l => l.replace(/\u0001/g, ' '))
+}
+
+/** Writes this session's MCP servers and skills where every pane can read them, when they changed. */
+async function publishMcp($: $, h: string, now: number) {
+  if (!stale(mcpAt, now, MCP_MS)) return
+  mcpAt = now
+  try {
+    const tools = (await $.tool.list()).filter(t => t.mcp).map(t => t.name)
+    const byServer = mcpTools(tools)
+    // A server waiting on a sign-in has no tools of its own to name.
+    const found = mcpServers(tools).map(m => (m.needsAuth ? m : { ...m, list: byServer[m.name] ?? [] }))
+    if (stale(skillsAt, now, SKILLS_MS)) {
+      skillsAt = now
+      skillsRead = await readSkills($)
+    }
+    const u = await read($, uses)
+    const dirs = await sessionDirs($)
+    // A move from any pane stamps this; the config files are read again after one.
+    const movedAt = (await readJson<{ at?: number }>($, scopesStamp(h)))?.at ?? 0
+    const names = JSON.stringify([found, skillsRead, u, dirs, movedAt])
+    if (names === mcpSent) return
+    // The config files are read only when the servers or skills changed, or a move did: ~/.claude.json is large.
+    const listed = JSON.stringify([found, skillsRead, dirs, movedAt])
+    if (listed !== scopesFor) {
+      const read = await readScopes($, h, dirs)
+      scopes = read.scopes
+      offHere = read.off
+      scopesFor = listed
+    }
+    const calls = (m: FocusMcp) => Object.fromEntries((m.list ?? []).flatMap(t => (u.tools?.[`mcp__${m.name}__${t}`] ? [[t, u.tools[`mcp__${m.name}__${t}`]]] : [])))
+    const servers = withConnectors(scoped(found, scopes), offHere).map(m => {
+      const each = calls(m)
+      return u.mcp[m.name] ? { ...m, uses: u.mcp[m.name], ...(Object.keys(each).length ? { used: each } : {}) } : m
+    })
+    const ran = Object.entries(u.skills).map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count)
+    const groups = skillsRead ? skillGroups(skillsRead.list, skillsRead.total, scopes) : null
+    const skills = ran.length ? { total: groups?.total ?? 0, groups: groups?.groups ?? [], used: ran } : groups
+    const id = await $.session.id()
+    if (mcpSent === null) await sh($, ['mkdir', '-p', `${h}/.config/spine/mcp`])
+    await $.fs.write(`${h}/.config/spine/mcp/${id}.json`, JSON.stringify({ at: now, servers, skills, recent: u.recent ?? [], dirs } satisfies McpCache))
+    mcpSent = names
+  } catch {
+    // tried again in MCP_MS
+  }
+}
+
+function compose(f: FocusCache, snap: SnapshotCache | null, own: McpCache | null = null, wake = false): Focus {
   const id = f.targetId
   const agent = (id && (snap?.agents.find(a => a.id === id) ?? snap?.extra[id])) || null
   const artifacts = agent && snap ? snap.artifacts.filter(x => x.agent_id && snap.projects[x.agent_id] === agent.project_id).slice(0, 8) : []
   const note = f.note ?? (id && !agent && snap ? 'session not known to Spine' : null)
-  return { agent, artifacts, note, updatedAt: new Date().toISOString() }
+  return { agent, artifacts, note, mcp: agent ? (own?.servers ?? []) : [], skills: agent ? (own?.skills ?? null) : null, recent: agent ? (own?.recent ?? []) : [], dirs: agent ? (own?.dirs ?? []) : [], wake: !!agent && wake, updatedAt: new Date().toISOString() }
 }
 
 async function show($: $, next: Focus) {
@@ -186,13 +682,16 @@ async function poll($: $) {
   if (probing) return
   probing = true
   try {
-    const pane = (await $.ui.panes()).find(p => p.id === PANE)
-    if (!pane?.isPlaced) return
     const h = await home($)
     if (!h) return
+    const now = await $.clock.now()
+    await publishMcp($, h, now)
+    const pane = (await $.ui.panes()).find(p => p.id === PANE)
+    if (!pane?.isPlaced) return
     const focusPath = `${h}/.config/spine/focus.json`
     const snapPath = `${h}/.config/spine/snapshot.json`
-    const now = await $.clock.now()
+    const mcpOf = async (id: string | null) => (id ? await readJson<McpCache>($, `${h}/.config/spine/mcp/${id}.json`) : null)
+    const wakeOf = async (id: string | null) => !!id && (await isWakeOn($, h, id))
     let f = await readJson<FocusCache>($, focusPath)
     if (!f || stale(f.probedAt, now, PROBE_MS)) {
       f = await probe($, h, f, now)
@@ -200,7 +699,7 @@ async function poll($: $) {
     }
     // Draw from what is cached first; fetch after, off the switch path.
     const snap = await readJson<SnapshotCache>($, snapPath)
-    await show($, compose(f, snap))
+    await show($, compose(f, snap, await mcpOf(f.targetId), await wakeOf(f.targetId)))
     const missing = !!f.targetId && !snap?.agents.some(a => a.id === f!.targetId) && !snap?.extra[f.targetId]
     if (!fetching && (!snap || stale(snap.at, now, missing ? MISS_MS : SNAP_MS))) {
       fetching = true
@@ -209,7 +708,7 @@ async function poll($: $) {
         .then(async () => {
           const fresh = await readJson<SnapshotCache>($, snapPath)
           const latest = (await readJson<FocusCache>($, focusPath)) ?? f!
-          await show($, compose(latest, fresh))
+          await show($, compose(latest, fresh, await mcpOf(latest.targetId), await wakeOf(latest.targetId)))
         })
         .catch(() => undefined)
         .finally(() => {
@@ -222,10 +721,26 @@ async function poll($: $) {
 }
 
 export const register: Register = on => {
+  registerTerminal(on)
+  registerWake(on)
+
   on('session.start', async ($, e, next) => {
     await $.command.register({ name: 'spine-focus', description: 'Show the Spine session in the focused iTerm2 tab' })
+    await declareTerminal($).catch(() => undefined)
+    await startWake($).catch(() => undefined)
     void $.ui.open({ id: PANE, title: 'Spine focus' })
     $.clock.every(POLL_MS, () => void poll($))
+    return next(e)
+  })
+
+  // Counting never holds the call up or changes it.
+  on('tool.call', ($, e, next) => {
+    void used($, 'tool', e.tool)
+    return next(e)
+  })
+
+  on('skill.prompt', ($, e, next) => {
+    void used($, 'skill', e.skill)
     return next(e)
   })
 
@@ -242,8 +757,9 @@ export const register: Register = on => {
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
-    const { Box, Text } = $.ui.resolve(e)
+    const { Box, Text, Button } = $.ui.resolve(e)
     const f = await read($, focus)
+    const v = await read($, view)
     const a = f.agent
     const rows = Math.max(4, (e.viewport?.rows ?? 24) - 2)
 
@@ -261,7 +777,127 @@ export const register: Register = on => {
     const big = bannerLines(bannerName(a), Math.max(10, e.props.bodyColumns - 1)) ?? []
     const path = shortPath(a.cwd, homeDir, Math.max(10, e.props.bodyColumns - 1))
     const progress = a.last_progress ? wrapLines(a.last_progress, Math.max(10, e.props.bodyColumns - 3), 3) : []
-    const room = Math.max(0, rows - 10 - (big.length ? big.length + 1 : 0) - Math.max(0, progress.length - 1))
+    // What the rest of the pane takes, with three rows kept for artifacts.
+    const recent = f.recent.slice(0, RECENT_SHOWN)
+    const taken = 10 + (big.length ? big.length + 1 : 0) + Math.max(0, progress.length - 1) + (recent.length ? recent.length + 2 : 0)
+    // The two lists share what is left: the servers first, the skills at least three lines.
+    const width = Math.max(10, e.props.bodyColumns - 1)
+    const left = rows - taken - 2 - Math.min(3, f.artifacts.length)
+    // One filter covers both lists; the counts in the headings stay the whole session's.
+    const mcp = f.mcp.filter(m => inFilter(m.scope, v.filter))
+    const shownSkills = f.skills ? { ...f.skills, groups: f.skills.groups.filter(g => inFilter(g.scope, v.filter)) } : null
+    const groups = shownSkills?.groups.length ?? 0
+    // Two columns of each row go to its ▸. A list opened in full, or a row's names, runs past the
+    // rows counted here: the pane scrolls.
+    const servers = mcpLines(mcp, v.allMcp ? mcp.length : Math.max(3, left - (groups ? Math.min(groups, 3) + 2 : 0)), width - 2)
+    const ran = usedLines(f.skills, width, 2)
+    const skills = skillLines(shownSkills, v.allSkills ? groups : Math.max(3, left - (servers.length ? servers.length + 2 : 0) - 2 - ran.length), width - 2)
+    const openRows = Math.max(6, Math.floor(rows / 2))
+    const isOpen = (kind: 'mcp' | 'skills', name: string) => v.open?.kind === kind && v.open.name === name
+    const toggle = (kind: 'mcp' | 'skills', name: string) => () =>
+      update($, view, x => ({ ...x, open: x.open?.kind === kind && x.open.name === name ? null : { kind, name }, confirm: null, moved: null }))
+    const nextFilter = () => update($, view, x => ({ ...x, filter: FILTERS[(FILTERS.indexOf(x.filter) + 1) % FILTERS.length] ?? 'all', confirm: null }))
+    // A move takes two presses: the first arms it and says what it will do, the second makes it.
+    const moveButton = (row: string, move: Move, label: string, warn: boolean) => {
+      const key = `move:${move.kind}:${move.name}:${move.to}`
+      const armed = v.confirm === key
+      const press = async () => {
+        if (!armed) return update($, view, x => ({ ...x, confirm: key, moved: null }))
+        await update($, view, x => ({ ...x, confirm: null, moved: { row, text: `${move.to === 'remove' ? 'removing' : 'moving'} ${move.name}…` } }))
+        const text = await makeMove($, move, f.dirs)
+        await update($, view, x => ({ ...x, moved: { row, text } }))
+      }
+      const ask = move.to === 'remove' ? `  press again: remove ${move.name} from ${move.from}` : `  press again: move ${move.name} ${move.from} → ${move.to}`
+      return [
+        <Button key={key} plain dimColor={!armed} onPress={press}>
+          {armed ? ask : label}
+        </Button>,
+        ...(armed && warn ? [<Text color="warning">{'  its env or headers would go into .mcp.json, which is usually committed'}</Text>] : []),
+      ]
+    }
+    const movedLine = (row: string) => (v.moved?.row === row ? [<Text color={/^((re)?moved|o(n|ff) here|wake o(n|ff))/.test(v.moved.text) ? 'success' : v.moved.text.endsWith('…') ? 'subtle' : 'warning'}>{`  ${v.moved.text}`}</Text>] : [])
+    const opened = (kind: 'mcp' | 'skills', name: string, names: readonly string[] | undefined) => {
+      const row = `${kind}:${name}`
+      if (kind === 'mcp') {
+        const m = f.mcp.find(x => x.name === name)
+        const to = m?.key ? moveTargets('mcp', m.scope) : []
+        if (m?.display) {
+          // A claude.ai connector: on or off for this project, as /mcp toggles it. One press; another undoes it.
+          const press = async () => {
+            await update($, view, x => ({ ...x, confirm: null, moved: { row, text: `turning ${m.display} ${m.off ? 'on' : 'off'}…` } }))
+            const text = await toggleConnector($, m.display!, f.dirs, !m.off)
+            await update($, view, x => ({ ...x, moved: { row, text } }))
+          }
+          return [
+            <Button key={`toggle:${name}`} plain dimColor onPress={press}>
+              {m.off ? '  on here' : '  off here'}
+            </Button>,
+            ...movedLine(row),
+            ...(m.off ? [<Text dimColor>{"  off for this project: new sessions here don't load it"}</Text>] : openLines(names, width, openRows).map(l => <Text dimColor>{l}</Text>)),
+          ]
+        }
+        // The moves first, under the row: a long list of tools would push them out of sight.
+        return [
+          ...to.flatMap(t => moveButton(row, { kind, name: m!.key!, from: m!.scope!, to: t }, `  move to ${t}`, t === 'project' && !!m!.secrets)),
+          ...(to.length ? moveButton(row, { kind, name: m!.key!, from: m!.scope!, to: 'remove' }, '  remove', false) : []),
+          ...movedLine(row),
+          ...openLines(names, width, openRows).map(l => <Text dimColor>{l}</Text>),
+        ]
+      }
+      const g = f.skills?.groups.find(x => x.name === name)
+      const to = moveTargets('skills', g?.scope)
+      if (!to.length || !names?.length) return [...openLines(names, width, openRows).map(l => <Text dimColor>{l}</Text>), ...movedLine(row)]
+      // A user or project skill can be moved on its own: one row each, with where it can go.
+      const list = names.slice(0, openRows)
+      return [
+        ...movedLine(row),
+        ...list.flatMap(skill => [
+          ...to.flatMap(t => moveButton(row, { kind, name: skill, from: g!.scope!, to: t }, `  ${skill}  → ${t}`, false)),
+          ...moveButton(row, { kind, name: skill, from: g!.scope!, to: 'remove' }, `  ${skill}  remove`, false),
+        ]),
+        ...(names.length > list.length ? [<Text dimColor>{`  +${names.length - list.length} more`}</Text>] : []),
+      ]
+    }
+    const row = (kind: 'mcp' | 'skills', line: McpLine, names: (name: string) => readonly string[] | undefined) => {
+      if (line.more) {
+        return (
+          <Button key={`${kind}:more`} plain dimColor onPress={() => update($, view, x => ({ ...x, [kind === 'mcp' ? 'allMcp' : 'allSkills']: true }))}>
+            {`  ${line.text}`}
+          </Button>
+        )
+      }
+      const name = line.name ?? line.text
+      const open = isOpen(kind, name)
+      return [
+        <Button key={`${kind}:${name}`} plain dimColor={line.isOff} onPress={toggle(kind, name)}>
+          {`${open ? '▾' : '▸'} ${line.text}`}
+        </Button>,
+        ...(open ? opened(kind, name, names(name)) : []),
+      ]
+    }
+    // Wake for the session shown, which may not be this one: its own module reads the file.
+    const pressWake = async () => {
+      const h = await home($)
+      if (!h) return
+      const text = await setWake($, h, a.id, a.cwd, !f.wake)
+      await update($, view, x => ({ ...x, confirm: null, moved: { row: 'wake', text } }))
+      await update($, focus, x => (x.agent?.id === a.id ? { ...x, wake: !f.wake && text.startsWith('wake on') } : x))
+    }
+    const skillRows = skills.length + ran.length
+    const notes: [number, string][] = [
+      [f.mcp.filter(m => m.scope === 'local').length, 'local'],
+      [f.mcp.filter(m => m.scope === 'project').length, 'project'],
+      [f.mcp.filter(m => m.needsAuth).length, 'sign in'],
+      [f.mcp.filter(m => m.off).length, 'off here'],
+    ]
+    const noted = notes
+      .filter(([n]) => n)
+      .map(([n, word]) => `${n} ${word}`)
+    // `here 3/14`: the filter, and how many of the whole it lets through.
+    const shownOf = (n: number, total: number) => (v.filter === 'all' ? `${total}` : `${v.filter} ${n}/${total}`)
+    const skillTotal = f.skills?.total ?? 0
+    const skillShown = shownSkills?.groups.reduce((n, g) => n + g.count, 0) ?? 0
+    const room = Math.max(0, rows - taken - (servers.length ? servers.length + 2 : 0) - (skillRows ? skillRows + 2 : 0))
 
     return (
       <Box flexDirection="column">
@@ -281,6 +917,10 @@ export const register: Register = on => {
           ● {status}
         </Text>
         {a.status === 'waiting' && a.waiting_reason && <Text wrap="truncate-end">  {a.waiting_reason}</Text>}
+        <Button key="wake" plain dimColor={!f.wake} onPress={pressWake}>
+          {f.wake ? 'wake: on · reports Spine messages when idle' : 'wake: off'}
+        </Button>
+        {movedLine('wake')}
         {a.current_task && <Text wrap="truncate-end">Task: {a.current_task}</Text>}
         {progress.map((line, i) => (
           <Text dimColor>
@@ -289,6 +929,13 @@ export const register: Register = on => {
           </Text>
         ))}
         {f.note && <Text color="warning" wrap="truncate-end">({f.note})</Text>}
+        {recent.length > 0 && <Text> </Text>}
+        {recent.length > 0 && <Text bold>Just used</Text>}
+        {recent.map((u, i) => (
+          <Text wrap="truncate-end" dimColor={i > 0}>
+            {useLine(u)}
+          </Text>
+        ))}
         <Text> </Text>
         <Text bold>Artifacts · {a.project_name}</Text>
         {f.artifacts.length === 0 && <Text dimColor>none yet</Text>}
@@ -296,6 +943,26 @@ export const register: Register = on => {
           <Text wrap="truncate-end" dimColor={x.agent_id !== a.id}>
             {pad(age(x.created_at), 4)} {x.name}
           </Text>
+        ))}
+        {(f.mcp.length > 0 || v.filter !== 'all') && <Text> </Text>}
+        {(f.mcp.length > 0 || v.filter !== 'all') && (
+          <Button key="filter:mcp" plain onPress={nextFilter}>
+            <Text bold>
+              MCP servers · {shownOf(mcp.length, f.mcp.length)}
+              {noted.length ? ` (${noted.join(', ')})` : ''}
+            </Text>
+          </Button>
+        )}
+        {servers.flatMap(line => row('mcp', line, name => toolNames(f.mcp.find(m => m.name === name))))}
+        {(skillRows > 0 || (v.filter !== 'all' && !!f.skills)) && <Text> </Text>}
+        {(skillRows > 0 || (v.filter !== 'all' && !!f.skills)) && (
+          <Button key="filter:skills" plain onPress={nextFilter}>
+            <Text bold>Skills{skillTotal ? ` · ${shownOf(skillShown, skillTotal)}` : v.filter !== 'all' ? ` · ${v.filter}` : ''}</Text>
+          </Button>
+        )}
+        {skills.flatMap(line => row('skills', line, name => f.skills?.groups.find(g => g.name === name)?.list))}
+        {ran.map(line => (
+          <Text dimColor>{line}</Text>
         ))}
         <Text> </Text>
         <Text dimColor>{path}</Text>

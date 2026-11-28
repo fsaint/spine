@@ -88,6 +88,9 @@ The hooks keep local state under `~/.config/spine/`:
 | `sessions/<claude_pid>.json` | Maps a Claude process to its session id, so the MCP server knows which agent it is |
 | `cursors/<session>.json` | The last inbox event this session saw, so prompts only show what's new |
 | `waiting/<session>` | Flag that lets PostToolUse skip the network call unless a permission prompt is pending |
+| `mcp/<session>.json` | The session's connected MCP servers with their tool counts, tool names and scopes, its skills by source with their names, and its project directories, for the focus pane |
+| `scopes.json` | When the focus pane last moved or removed a server or skill; every session reads its scopes again after a change |
+| `removed-mcp.json` | Every MCP server the focus pane removed, with its scope, project and config, so it can be added back |
 | `subagents/<session>.json` | Subagents running in this session (from SubagentStart/SubagentStop), and whether Stop reported `delegating`. Entries older than 2h are dropped, in case a subagent dies without a SubagentStop |
 
 ### Focus pane
@@ -106,13 +109,79 @@ Sessions share two caches in `~/.config/spine/`, so the work doesn't grow with t
 - `focus.json` says which agent is focused. Panes poll every 500ms, and the session that finds it older than 400ms probes again. It also remembers the claude pid seen behind each tty, so a tab visited before skips `ps`. The session file still confirms the pid.
 - `snapshot.json` holds the agents, artifacts and agent→project map from one `GET /api/snapshot`. It's refreshed every 4s, or after 1s when it lacks the focused agent. An offline agent is fetched on its own with `/agents/:id`.
 
-A tab switch is drawn from these caches, with no server request in between, so the pane follows within about half a second. A session whose pane isn't drawn does nothing.
+A tab switch is drawn from these caches, with no server request in between, so the pane follows within about half a second. A session whose pane isn't drawn only publishes its MCP servers.
+
+The pane also lists the focused session's **MCP servers**. Only a session can list its own, so each one writes them to `~/.config/spine/mcp/<session>.json` every 10s when they change, and the pane reads the file of the session it shows. The list is taken from the session's tools (`mcp__<server>__<tool>`), so it holds the servers that connected and gave tools. A server that failed to connect or needs sign-in is not listed. Names are shortened (`claude_ai_Seer_Helm` shows as `Seer Helm`, `plugin_spine_spine` as `spine`) and drawn one per line, with the tool counts right-aligned in one column after the names. When the pane is short the list ends in `+N more`, and three rows are kept for artifacts.
+
+Every row names its **scope**, as Claude Code's own:
+
+| Tag | MCP server set up in | Skills from |
+|---|---|---|
+| `local` | the project's entry in `~/.claude.json` (`claude mcp add -s local`, the default) | none |
+| `project` | the project's `.mcp.json` | the project's `.claude/skills` |
+| `user` | the top level of `~/.claude.json` | `~/.claude/skills` |
+| `plugin`, `plugin·project`, `plugin·local` | a plugin, by the scope it was installed at | the same |
+| `claude.ai` | a claude.ai connector | synced skills |
+| `policy`, `built-in`, `mcp` | none | managed settings, Claude Code itself, an MCP server |
+
+A server named in more than one file takes the nearest scope, as Claude Code does: local, then project, then user. A row with no tag comes from somewhere else, such as `--mcp-config`. The project's own (`local`, `project` and plugins installed for the project) come first, then user, then plugins and claude.ai. The heading counts some of them: `MCP servers · 12 (1 local, 2 project, 1 sign in)`. A server that connected but is waiting on authentication gives only its `authenticate` and `complete_authentication` tools; it is drawn last, grayed, with `–` for a count and `sign in` after its scope. The session reads the config files when its set of servers changes and after any move.
+
+Under the servers the pane lists that session's skills, counted by where they come from: `Skills · 470`, then one line per source with its count. A plugin's skills go under the plugin's name, tagged with its scope; the rest under `user`, `project`, `built-in`, `claude.ai`, `mcp` or `policy`. The project's own come first, then the largest. The session counts them once a minute from its own context listing, which sends no request. When the pane is short, both lists are cut and end in `+N more`.
+
+**Filter.** A press on either heading steps both lists through `all`, `here` (the project's own scopes) and `global` (everything that follows you into every project). While filtered, the heading says so and how many it lets through: `MCP servers · here 3/14`, `Skills · global 450/470`.
+
+**Moving scope.** An opened `local`, `project` or `user` server ends in a `move to …` line for each other scope. An opened `user` or `project` skill source lists its skills one per line, each with `→ project` or `→ user`. A move takes two presses: the first says what it will do (`press again: move blender project → user`), the second does it. A server moving into `project` whose config sets `env` or `headers` gets a warning first, because `.mcp.json` is usually committed.
+
+- A server is moved with the CLI: `claude mcp add-json -s <to>` with its entry as the old file holds it, then `claude mcp remove -s <from>` only once the add worked. The pane doesn't write `~/.claude.json` for a move, because the running Claude Code writes it too. `local` and `project` land in the shown session's project root.
+- A skill's folder is moved between `~/.claude/skills/<name>` and `<root>/.claude/skills/<name>`, never over a folder already there.
+- Plugins, claude.ai connectors and the rest are not moved or removed from the pane.
+- **Off here / on here.** An opened claude.ai connector has one button that turns it off, or back on, for the shown session's project only, as `/mcp` does. It stays on claude.ai and in every other project. One press does it, and a second press undoes it. The name goes in or out of `disabledMcpServers` in that project's entry of `~/.claude.json`, by the name `/mcp` lists (`claude.ai Seer Helm`). The CLI has no command for this, so this is the one place the pane writes `~/.claude.json` itself: it reads the file just before, changes only that key, skips the write when the file changed in between, and puts the new file in place with one rename. A connector that is off gives no tools, so the pane lists it last from that key, grayed, tagged `off here`. One turned off while the session runs stays connected in that session until it restarts or `/mcp` drops it. To turn off every connector in a project instead, set `"disableClaudeAiConnectors": true` in its `.claude/settings.local.json`.
+- **Remove** sits under the moves, with the same two presses (`press again: remove playwright from user`). A server is taken out with `claude mcp remove -s <scope>`, after its entry is appended to `~/.config/spine/removed-mcp.json` with its scope and project. To bring it back: `claude mcp add-json -s <scope> <name> '<config>'`. A skill's folder goes to the macOS Trash (`/usr/bin/trash`), where Finder's Put Back restores it.
+- The result shows under the row. A move changes config files, not running sessions: new sessions pick it up, or `/mcp` and `/reload-plugins` in a running one. A server moved into `project` asks for approval in the next session, like any `.mcp.json` server. A move stamps `~/.config/spine/scopes.json`, so every session reads its scopes again within 10s.
+
+Both lists also say what the session has **used**. Each session counts the calls to its MCP servers' tools and the runs of its skills, a subagent's among them, and publishes the counts in the same file. A server that was called shows `×N` after its tool count; under the skill sources a dim line names the skills that ran, most used first: `used: humanizer ×2, commit ×1`. The counts begin when the session loads this version of the plugin and stay through `/reload-plugins`; what a session did before that, or before a restart, is not counted.
+
+Every server and skill source is a row you can press: click it, or give the pane the keyboard and press Enter on it. A pressed row turns from `▸` to `▾` and lists its tools, or its skills, under it in dim text; a second press closes it, and one row is open at a time. A press on `+N more` draws that list in full. The names can run past the pane's height, and then the pane scrolls. Each session publishes the names with its counts in `mcp/<session>.json`, so a session still running an older version of the plugin shows `not listed by that session yet`, as does a server waiting on a sign-in. What is open belongs to the pane you pressed in, not to the session it shows.
+
+Clicks reach the pane only in Claude Code's fullscreen layout (`"tui": "fullscreen"` in settings), in iTerm2 as in any terminal; in the classic layout, give the pane the keyboard instead.
+
+Above the artifacts, **Just used** lists the last five things the session used, newest first, each with the time it began: an MCP tool as `spine · spine_whoami`, a built-in tool by its name (`Bash`), a loaded skill as `skill humanizer`. A session counts each use as the call or load begins and publishes it at its next poll, so it is in the pane within about a second. An opened server names the tools that were called first, each with its count: `render ×2`.
 
 A `/rename` is pushed to Spine at once (`PATCH /agents/self`) instead of waiting for the next prompt. `snapshot.json` is patched as well, so every pane shows the new name straight away.
 
 The pane opens on its own in terminals 144 columns or wider. `/spine-focus` opens it in narrower ones. The first run asks macOS for permission to control iTerm2. Warp and Terminal.app are not followed yet.
 
-Test it with `claude plugin test plugin`; vitest skips `plugin/`, and the build leaves `*.test.tsx` out of the zip.
+### Terminal pane
+
+The same module (`plugin/hooks/terminal.ts`) gives each session a real shell in an iTerm2 split under its tab, where the agent can leave a command for you to run. A Claude Code pane can't hold a terminal, so the split is iTerm2's own: it sits under the whole tab, not inside the focus pane.
+
+- The agent calls `mcp__spine__terminal_paste` with one command line. `/spine-terminal` opens the split by hand.
+- The first use cuts the split from the session's own tab, found by the tty of its `claude` process, so it works while another tab has focus. The split takes a fifth of the tab's height and starts in the session's working directory, and the focus goes back to Claude. Its iTerm2 id is kept in the session's state and reused. If you close the split, the next paste opens a new one.
+- The line is typed at the prompt and **Enter is never pressed**. Nothing runs until you press it. The agent doesn't see the output.
+- A paste first clears the prompt line (ctrl-U), so a second paste replaces a line still waiting there.
+- A command with a newline, a tab or any other control character is refused, as is one over 4000 characters. A newline would run it.
+- A paste is refused while anything other than a shell is in the split's foreground (`ps -t <tty> -o stat=,comm=`). An editor or an ssh session would take the text as keystrokes.
+
+It needs iTerm2 and the same macOS permission to control it as the focus pane.
+
+### Wake
+
+Off by default, per session. With wake on, a session that is idle when Spine messages arrive starts a turn of its own to tell you about them. Without it, messages wait for your next prompt.
+
+- Turn it on or off with `/spine-wake` (or `/spine-wake on|off`), or press the `wake:` line under the status in the focus pane. The pane sets it for the session it shows, which may be another tab's.
+- The setting is a file, `~/.config/spine/wake/<session>.json`. It is removed when the session ends.
+- Every 15 s the session's own module (`plugin/hooks/wake.ts`) checks the file. If wake is on and no turn is running, it peeks at `/inbox?since=<cursor>&peek=1`, using the cursor the prompt hook keeps. Peeking marks nothing read.
+- Requests, replies and TODO changes wake it. Agents joining or leaving don't.
+- A wake is one `$.prompt.submit`, headed "Spine wake". It lists what arrived and says to report it and stop. It runs the `UserPromptSubmit` hook like a typed prompt, so the messages also arrive with their usual framing and the cursor moves on.
+- What arrives stays a proposal. The skill says a wake is not a go, and the agent should report and wait for you.
+- Guards:
+  - never in an unattended run;
+  - never in a read-only project (`~/git/seer_ai`, `~/git/seer_support`, `~/git/central`);
+  - at most one wake every 3 minutes;
+  - never twice for the same messages.
+- Each wake costs one model turn.
+
+Test both with `claude plugin test plugin`; vitest skips `plugin/`, and the build leaves `*.test.ts` and `*.test.tsx` out of the zip.
 
 ## Deploying
 

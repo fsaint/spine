@@ -2,6 +2,8 @@ import { expect, mock, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
+import { connectorName, disabledHere, inFilter, mcpLabel, withConnectorOff, withConnectors, mcpLines, mcpServers, mcpTools, moveCommands, moveTargets, openLines, scoped, serverScopes, skillGroups, skillLines, toolNames, useLine, usedLines } from './focus'
+
 const PANE = {
   plugin: 'spine',
   component: 'Pane',
@@ -17,12 +19,14 @@ const PANE = {
 } as const
 
 
-type World = { front: string; tty: string | null; ps: string; sessions: Record<string, string>; placed?: boolean }
+type World = { front: string; tty: string | null; ps: string; sessions: Record<string, string>; placed?: boolean; claudeJson?: unknown }
 
 const files: Record<string, string> = {}
 let probes = 0
 const patches: { url: string; session?: string; body?: string }[] = []
 const requests: string[] = []
+/** The commands a move ran, with where it ran them. */
+const ran: { argv: readonly string[]; cwd?: string }[] = []
 
 // Far more than three pane lines of summary.
 const LONG = Array.from({ length: 60 }, (_, i) => `word${String(i + 1).padStart(2, '0')}`).join(' ')
@@ -67,7 +71,12 @@ function world(on: On, w: World) {
     return { value: undefined }
   })
   on('session.start', (_, e) => ({ cwd: e.cwd }))
+  ran.length = 0
   on('process.run', (_, e) => {
+    // The mod's own mkdir of ~/.config/spine/mcp is not a move.
+    const isMove = e.argv[0] === 'claude' || e.argv[0] === 'mv' || e.argv[0] === '/usr/bin/trash' || (e.argv[0] === 'mkdir' && !!e.argv[2]?.endsWith('/.claude/skills'))
+    if (isMove) ran.push({ argv: e.argv, cwd: e.init?.cwd })
+    if (e.argv[0] === 'rm' && e.argv[1] === '-f') delete files[e.argv[2]]
     const ok = (stdout: string) => ({ value: { exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } })
     if (e.argv[0] === 'sh') return ok(`"LSDisplayName"="${w.front}"`)
     if (e.argv[0] === 'osascript') probes++
@@ -75,7 +84,11 @@ function world(on: On, w: World) {
     if (e.argv[0] === 'ps') return ok(w.ps)
     return ok('')
   })
+  on('session.cwd', () => ({ value: '/work/app' }))
+  on('session.root', () => ({ value: '/work/app' }))
   on('fs.read', (_, e) => {
+    if (e.path === '/work/app/.mcp.json') return { value: JSON.stringify({ mcpServers: { blender: {} } }) }
+    if (e.path === '/home/me/.claude.json') return { value: JSON.stringify(w.claudeJson ?? { mcpServers: { blender: {} }, projects: { '/other': { mcpServers: { 'plugin_spine_spine': {} } } } }) }
     if (e.path === '/home/me/.config/spine/config.json') return { value: JSON.stringify({ url: 'https://spine.test', token: 't' }) }
     if (files[e.path]) return { value: files[e.path] }
     const m = /sessions\/(\d+)\.json$/.exec(e.path)
@@ -95,9 +108,10 @@ function world(on: On, w: World) {
   })
 }
 
-async function texts($: Engine) {
-  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  const all = (await ui.findAll({ type: 'Text' })).map(t => t.text).join('\n')
+async function texts($: Engine, rows?: number) {
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal', ...(rows ? { viewport: { columns: 160, rows, isFullscreen: true } } : {}) })
+  // A server or skill row is a Button; the rest is Text.
+  const all = (await ui.findAll({})).filter(t => t.type === 'Text' || t.type === 'Button').map(t => t.text).join('\n')
   await ui.unmount()
   return all
 }
@@ -210,4 +224,418 @@ test('a /rename reaches Spine and the pane at once', async ($, on) => {
   await clock.advance(500)
   shown = await texts($)
   expect(shown).toContain('SPINE')
+})
+
+test("shows the focused session's MCP servers, published by that session", async ($, on) => {
+  world(on, { front: 'iTerm2', tty: '/dev/ttys003', ps: '  202 claude\n', sessions: { '202': 'agent-a' } })
+  on('session.id', () => ({ value: 'agent-a' }))
+  const tool = (name: string, mcp = true) => ({ name, description: '', mcp })
+  on('tool.list', () => ({
+    value: [tool('Bash', false), tool('mcp__plugin_spine_spine__spine_whoami'), tool('mcp__plugin_spine_spine__spine_inbox'), tool('mcp__claude_ai_Seer_Helm__whoami'), tool('mcp__blender__render'), tool('mcp__plugin_context7_context7__authenticate'), tool('mcp__plugin_context7_context7__complete_authentication')],
+  }))
+  let n = 0
+  const skill = (source: string, pluginName?: string) => ({ name: pluginName ? `${pluginName}:s${++n}` : `s${++n}`, source, tokens: 1, ...(pluginName ? { pluginName } : {}) })
+  on('session.usage', () => ({
+    value: { context: { breakdown: { skills: { totalSkills: 7, includedSkills: 6, tokens: 6, skillFrontmatter: [skill('plugin', 'posthog'), skill('userSettings'), skill('plugin', 'posthog'), skill('projectSettings'), skill('built-in'), skill('plugin', 'posthog')] } } } } as never,
+  }))
+  const clock = mock.clock(on)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await clock.advance(500)
+  await clock.settle()
+
+  // The session wrote its own list where any pane can read it.
+  expect(JSON.parse(files['/home/me/.config/spine/mcp/agent-a.json'] ?? '{}').servers).toEqual([
+    { name: 'plugin_spine_spine', tools: 2, scope: 'plugin', list: ['spine_whoami', 'spine_inbox'] },
+    { name: 'claude_ai_Seer_Helm', tools: 1, scope: 'claude.ai', display: 'claude.ai Seer Helm', list: ['whoami'] },
+    // In the project's .mcp.json: the project's own, though user settings name it too. Its key moves it.
+    { name: 'blender', tools: 1, scope: 'project', key: 'blender', list: ['render'] },
+    // Only its sign-in tools: waiting on authentication.
+    { name: 'plugin_context7_context7', tools: 0, needsAuth: true, scope: 'plugin' },
+  ])
+  await clock.advance(500)
+  const shown = await texts($, 40)
+  expect(shown).toContain('MCP servers · 4 (1 project, 1 sign in)')
+  // The project's own first, the one to sign in to last; the counts in one column, then each one's scope.
+  expect(shown).toContain('▸ blender    1  project\n▸ spine      2  plugin\n▸ Seer Helm  1  claude.ai\n▸ context7   –  plugin · sign in')
+  // The skills under them, by where they come from: the project's own first, then the largest.
+  expect(JSON.parse(files['/home/me/.config/spine/mcp/agent-a.json'] ?? '{}').skills.total).toBe(7)
+  expect(shown).toContain('Skills · 7\n▸ project   1\n▸ posthog   3  plugin\n▸ user      1\n▸ built-in  1')
+  // A short pane cuts both lists and keeps both headings.
+  const short = await texts($)
+  expect(short).toContain('▸ blender  1  project\n▸ spine    2  plugin\n  +2 more')
+  expect(short).toContain('Skills · 7\n▸ project  1\n▸ posthog  3  plugin\n  +2 more')
+  // The path still closes the pane.
+  expect(shown.split('\n').pop()).toBe('/x')
+
+  // A press on a server lists its tools under it; a press on a skill source lists its skills and closes the server.
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  const drawn = async () => (await ui.findAll({})).filter(t => t.type === 'Text' || t.type === 'Button').map(t => t.text).join('\n')
+  await ui.press({ key: 'mcp:plugin_spine_spine' })
+  expect(await drawn()).toContain('▾ spine    2  plugin\n  spine_whoami, spine_inbox\n  +2 more')
+  await ui.press({ key: 'skills:posthog' })
+  expect(await drawn()).toContain('▸ spine    2  plugin\n  +2 more')
+  // A plugin's skills drop its prefix.
+  expect(await drawn()).toContain('▾ posthog  3  plugin\n  s1, s3, s6\n  +2 more')
+  // A second press closes it.
+  await ui.press({ key: 'skills:posthog' })
+  expect(await drawn()).not.toContain('s1, s3, s6')
+  // +N more draws the whole list, in a short pane too.
+  await ui.press({ key: 'mcp:more' })
+  expect(await drawn()).toContain('▸ blender    1  project\n▸ spine      2  plugin\n▸ Seer Helm  1  claude.ai\n▸ context7   –  plugin · sign in')
+  // A server waiting on a sign-in has no tools to name.
+  await ui.press({ key: 'mcp:plugin_context7_context7' })
+  expect(await drawn()).toContain('▾ context7   –  plugin · sign in\n  not listed by that session yet')
+  // A press on a heading filters both lists: the project's own, then what follows the user everywhere.
+  await ui.press({ key: 'filter:mcp' })
+  // (A heading is a Button around its bold Text: the list here holds both.)
+  expect(await drawn()).toContain('MCP servers · here 1/4 (1 project, 1 sign in)\n▸ blender  1  project\n')
+  expect(await drawn()).toContain('Skills · here 1/7\n▸ project  1\n')
+  expect(await drawn()).not.toContain('posthog')
+  await ui.press({ key: 'filter:skills' })
+  expect(await drawn()).toContain('MCP servers · global 3/4')
+  expect(await drawn()).not.toContain('blender')
+  await ui.press({ key: 'filter:mcp' })
+  expect(await drawn()).toContain('MCP servers · 4 (1 project, 1 sign in)')
+  await ui.unmount()
+})
+
+test('a session whose pane is not drawn still publishes its MCP servers', async ($, on) => {
+  world(on, { front: 'iTerm2', tty: '/dev/ttys003', ps: '  202 claude\n', sessions: { '202': 'agent-a' }, placed: false })
+  on('session.id', () => ({ value: 'agent-b' }))
+  on('tool.list', () => ({ value: [{ name: 'mcp__blender__render', description: '', mcp: true }] }))
+  const clock = mock.clock(on)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await clock.advance(500)
+  await clock.settle()
+  expect(JSON.parse(files['/home/me/.config/spine/mcp/agent-b.json'] ?? '{}').servers).toEqual([{ name: 'blender', tools: 1, scope: 'project', key: 'blender', list: ['render'] }])
+})
+
+test('MCP names and lines, on their own', () => {
+  expect(mcpServers(['Read', 'mcp__a__x', 'mcp__b__y', 'mcp__a__z__w'])).toEqual([{ name: 'a', tools: 2 }, { name: 'b', tools: 1 }])
+  expect(mcpLabel('claude_ai_Claude_Docs')).toBe('Claude Docs')
+  expect(mcpLabel('plugin_posthog_posthog')).toBe('posthog')
+  expect(mcpLabel('plugin_helm_helm-root')).toBe('helm-root')
+  expect(mcpLabel('plugin_github_api')).toBe('github_api')
+  expect(mcpLabel('helm-personal')).toBe('helm-personal')
+
+  const some = [{ name: 'a', tools: 3 }, { name: 'claude_ai_B', tools: 1 }, { name: 'c', tools: 12 }, { name: 'd', tools: 2 }]
+  expect(mcpLines([], 5)).toEqual([])
+  const text = (max: number, list = some) => mcpLines(list, max).map(l => l.text)
+  // The counts sit in one column, right-aligned.
+  expect(text(5)).toEqual(['a   3', 'B   1', 'c  12', 'd   2'])
+  // Out of rows: the last line says how many are missing.
+  expect(text(3)).toEqual(['a  3', 'B  1', '+2 more'])
+  // A name too long for the pane is cut, and the column holds.
+  expect(mcpLines([{ name: 'a-very-long-server-name', tools: 5 }, { name: 'b', tools: 120 }], 5, 14).map(l => l.text)).toEqual(['a-very-l…    5', 'b          120'])
+  // Waiting on a sign-in: last, marked off, no count.
+  expect(mcpServers(['mcp__g__authenticate', 'mcp__g__complete_authentication', 'mcp__h__authenticate', 'mcp__h__search'])).toEqual([{ name: 'g', tools: 0, needsAuth: true }, { name: 'h', tools: 2 }])
+  expect(mcpLines([{ name: 'g', tools: 0, needsAuth: true }, { name: 'h', tools: 2 }], 5)).toEqual([
+    { text: 'h  2', isProject: false, isOff: false, name: 'h' },
+    { text: 'g  –  sign in', isProject: false, isOff: true, name: 'g' },
+  ])
+  // The tools by server, as an opened row lists them; a tool's own __ stays.
+  expect(mcpTools(['Read', 'mcp__a__x', 'mcp__b__y', 'mcp__a__z__w'])).toEqual({ a: ['x', 'z__w'], b: ['y'] })
+  expect(openLines(['one', 'two', 'three', 'four'], 12, 2)).toEqual(['  one, two,', '  three,…'])
+  expect(openLines([], 12, 2)).toEqual(['  none'])
+  expect(openLines(toolNames({ name: 'a', tools: 3, list: ['x', 'y', 'z'], used: { z: 2 } }), 40, 2)).toEqual(['  z ×2, x, y'])
+  expect(useLine({ at: new Date(2026, 0, 2, 8, 3, 9).getTime(), kind: 'tool', name: 'mcp__claude_ai_Seer_Helm__whoami' })).toBe('08:03:09  Seer Helm · whoami')
+  expect(openLines(undefined, 40, 2)).toEqual(['  not listed by that session yet'])
+
+  // Each server's scope: user (~/.claude.json), project (.mcp.json), local (the project's entry in ~/.claude.json), plugins by install scope.
+  const scopes = serverScopes(
+    ['/work/app'],
+    [{ mcpServers: { 'my server': {}, both: {} } }, null],
+    {
+      mcpServers: { a: { env: { KEY: 'x' } }, both: {}, c: {} },
+      projects: { '/work/app': { mcpServers: { c: { headers: {} } } }, '/elsewhere': { mcpServers: { d: {} } } },
+    },
+    {
+      plugins: {
+        'feature-dev@official': [{ scope: 'local', projectPath: '/work/app' }],
+        'lint@official': [{ scope: 'project', projectPath: '/work/app' }],
+        'spine@spine': [{ scope: 'user' }],
+        'x@y': [{ scope: 'local', projectPath: '/elsewhere' }],
+      },
+    },
+  )
+  const names = [...some, { name: 'my_server', tools: 1 }, { name: 'both', tools: 1 }, { name: 'plugin_feature-dev_lsp', tools: 1 }, { name: 'plugin_lint_l', tools: 1 }, { name: 'plugin_spine_spine', tools: 1 }, { name: 'plugin_x_x', tools: 1 }]
+  const by = Object.fromEntries(scoped(names, scopes).map(m => [m.name, m]))
+  // The nearest scope wins, as in Claude Code: local over project over user.
+  expect(Object.fromEntries(Object.entries(by).map(([n, m]) => [n, m.scope]))).toEqual({
+    a: 'user', claude_ai_B: 'claude.ai', c: 'local', d: 'other', my_server: 'project', both: 'project',
+    'plugin_feature-dev_lsp': 'plugin·local', plugin_lint_l: 'plugin·project', plugin_spine_spine: 'plugin', plugin_x_x: 'plugin',
+  })
+  // The config key moves it, spelled as the file spells it; env flags a move into .mcp.json, empty headers don't.
+  expect(by.my_server).toMatchObject({ key: 'my server' })
+  expect(by.a).toMatchObject({ key: 'a', secrets: true })
+  expect(by.c?.secrets).toBeUndefined()
+  expect(by.plugin_spine_spine?.key).toBeUndefined()
+  expect(text(9, scoped(some, scopes))).toEqual(['c  12  local', 'a   3  user', 'B   1  claude.ai', 'd   2'])
+  // A file an earlier version wrote has no scope: drawn as global, no tag.
+  expect(mcpLines(some, 9).every(l => !l.isProject)).toBe(true)
+  expect(mcpLines([{ name: 'z', tools: 1, scope: 'global' }, { name: 'y', tools: 1, scope: 'project' }], 9).map(l => l.text)).toEqual(['y  1  project', 'z  1'])
+})
+
+test('skill groups and lines, on their own', () => {
+  const some = skillGroups(
+    [{ source: 'plugin', pluginName: 'helm' }, { source: 'syncedSkills' }, { source: 'plugin', pluginName: 'feature-dev' }, { source: 'plugin', pluginName: 'helm' }, { source: 'mcp' }],
+    5,
+    new Map([['plugin_feature-dev_', { scope: 'plugin·project' as const }]]),
+  )
+  expect(some).toEqual({
+    total: 5,
+    groups: [
+      { name: 'helm', count: 2, scope: 'plugin' },
+      { name: 'claude.ai', count: 1, scope: 'claude.ai' },
+      { name: 'feature-dev', count: 1, scope: 'plugin·project' },
+      { name: 'mcp', count: 1, scope: 'mcp' },
+    ],
+  })
+  // A group named for its scope says it already; a plugin's says how it was installed.
+  expect(skillLines(some, 9).map(l => l.text)).toEqual(['feature-dev  1  plugin·project', 'helm         2  plugin', 'claude.ai    1', 'mcp          1'])
+  expect(skillLines(some, 3).map(l => l.text)).toEqual(['feature-dev  1  plugin·project', 'helm         2  plugin', '+2 more'])
+  expect(skillGroups([{ source: 'userSettings' }, { source: 'projectSettings' }, { source: 'policySettings' }, { source: 'bundled' }], 4).groups.map(g => g.scope)).toEqual(['user', 'project', 'policy', 'built-in'])
+  // The session's count wins when the listing left some out.
+  expect(skillGroups([{ source: 'userSettings' }], 40).total).toBe(40)
+  expect(skillLines(null, 9)).toEqual([])
+})
+
+test('counts the calls to each MCP server and the runs of each skill', async ($, on) => {
+  world(on, { front: 'iTerm2', tty: '/dev/ttys003', ps: '  202 claude\n', sessions: { '202': 'agent-a' } })
+  on('session.id', () => ({ value: 'agent-a' }))
+  on('tool.list', () => ({ value: [{ name: 'mcp__blender__render', description: '', mcp: true }, { name: 'mcp__plugin_spine_spine__spine_whoami', description: '', mcp: true }] }))
+  on('tool.call', () => ({ result: {} }))
+  on('skill.prompt', (_, e) => ({ text: e.text }))
+  const clock = mock.clock(on)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: 'mcp__blender__render' })
+  await $.tool.call({ tool: 'mcp__blender__render' })
+  await $.tool.call({ tool: 'Bash', command: 'ls' })
+  await $.skill.prompt({ skill: 'humanizer', text: 'x' })
+  await clock.advance(500)
+  await clock.settle()
+
+  const cache = JSON.parse(files['/home/me/.config/spine/mcp/agent-a.json'] ?? '{}')
+  expect(cache.servers).toEqual([{ name: 'blender', tools: 1, scope: 'project', key: 'blender', uses: 2, used: { render: 2 }, list: ['render'] }, { name: 'plugin_spine_spine', tools: 1, scope: 'plugin', list: ['spine_whoami'] }])
+  expect(cache.skills.used).toEqual([{ name: 'humanizer', count: 1 }])
+  await clock.advance(500)
+  const shown = await texts($, 40)
+  // The calls in a column of their own, before the tag.
+  expect(shown).toContain('▸ blender  1  ×2  project\n▸ spine    1')
+  expect(shown).toContain('Skills\nused: humanizer ×1')
+  // What it just used, newest first, a built-in tool among them.
+  expect(cache.recent.map((u: { name: string }) => u.name)).toEqual(['humanizer', 'Bash', 'mcp__blender__render', 'mcp__blender__render'])
+  expect(shown.replace(/\d\d:\d\d:\d\d  /g, '')).toContain('Just used\nskill humanizer\nBash\nblender · render\nblender · render\n')
+
+  // The next use is in the pane within a poll, not at the next ten-second publish.
+  await $.tool.call({ tool: 'mcp__plugin_spine_spine__spine_whoami' })
+  await clock.advance(500)
+  await clock.settle()
+  await clock.advance(500)
+  expect((await texts($, 40)).replace(/\d\d:\d\d:\d\d  /g, '')).toContain('Just used\nspine · spine_whoami\nskill humanizer')
+  // An opened server names the tools called first, with their counts.
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal', viewport: { columns: 160, rows: 40, isFullscreen: true } })
+  await ui.press({ key: 'mcp:blender' })
+  expect((await ui.findAll({ type: 'Text' })).map(t => t.text)).toContain('  render ×2')
+  await ui.unmount()
+})
+
+test('used skills, on their own', () => {
+  const skills = { total: 3, groups: [], used: [{ name: 'superpowers:brainstorming', count: 2 }, { name: 'humanizer', count: 11 }] }
+  expect(usedLines(skills, 60, 2)).toEqual(['used: superpowers:brainstorming ×2, humanizer ×11'])
+  // A count is not parted from its name.
+  expect(usedLines(skills, 40, 2)).toEqual(['used: superpowers:brainstorming ×2,', 'humanizer ×11'])
+  expect(usedLines({ total: 3, groups: [] }, 60, 2)).toEqual([])
+  expect(mcpLines([{ name: 'a', tools: 3, uses: 12 }, { name: 'bb', tools: 10, scope: 'project' }, { name: 'c', tools: 1, uses: 4 }], 9).map(l => l.text)).toEqual(['bb  10       project', 'a    3  ×12', 'c    1   ×4'])
+})
+
+test('scope filters and moves, on their own', () => {
+  expect(['local', 'project', 'plugin·project', 'plugin·local'].every(s => inFilter(s as never, 'here'))).toBe(true)
+  expect(['user', 'plugin', 'claude.ai', 'global', undefined].every(s => inFilter(s as never, 'global') && !inFilter(s as never, 'here'))).toBe(true)
+  expect(inFilter('project', 'global')).toBe(false)
+  expect(inFilter(undefined, 'all')).toBe(true)
+
+  // Servers move between local, project and user; skills between project and user; nothing else moves.
+  expect(moveTargets('mcp', 'user')).toEqual(['local', 'project'])
+  expect(moveTargets('skills', 'project')).toEqual(['user'])
+  expect(moveTargets('mcp', 'plugin')).toEqual([])
+  expect(moveTargets('skills', 'claude.ai')).toEqual([])
+  expect(moveTargets('mcp', undefined)).toEqual([])
+
+  // A server: added where it goes, then removed where it was, each from its own project.
+  const config = { type: 'stdio', command: 'echo', args: ['hi'] }
+  expect(moveCommands({ kind: 'mcp', name: 'my server', from: 'local', to: 'user' }, config, '/work/app', '/work/app/sub', '/home/me')).toEqual([
+    { argv: ['claude', 'mcp', 'add-json', '-s', 'user', 'my server', JSON.stringify(config)], cwd: '/work/app' },
+    { argv: ['claude', 'mcp', 'remove', '-s', 'local', 'my server'], cwd: '/work/app/sub' },
+  ])
+  expect(moveCommands({ kind: 'mcp', name: 'gone', from: 'user', to: 'project' }, undefined, '/work/app', '/work/app', '/home/me')).toBe('gone not found in the user config')
+  expect(moveCommands({ kind: 'mcp', name: 'a', from: 'user', to: 'user' }, config, '/w', '/w', '/h')).toBe("can't move user to user")
+  expect(moveCommands({ kind: 'mcp', name: 'a', from: 'plugin', to: 'user' }, config, '/w', '/w', '/h')).toBe("can't move plugin to user")
+  // A skill: its folder, never over one already there, never a path.
+  expect(moveCommands({ kind: 'skills', name: 'humanizer', from: 'user', to: 'project' }, undefined, '/work/app', '/work/app', '/home/me')).toEqual([
+    { argv: ['mkdir', '-p', '/work/app/.claude/skills'], cwd: '/work/app' },
+    { argv: ['mv', '-n', '/home/me/.claude/skills/humanizer', '/work/app/.claude/skills/humanizer'], cwd: '/work/app' },
+  ])
+  expect(moveCommands({ kind: 'skills', name: '../etc', from: 'user', to: 'project' }, undefined, '/w', '/w', '/h')).toBe("can't move a skill named ../etc")
+  expect(moveCommands({ kind: 'skills', name: 'x', from: 'user', to: 'local' }, undefined, '/w', '/w', '/h')).toBe("can't move user to local")
+  // Removing: the CLI for a server, the Trash for a skill; nothing a pane can't move can be removed.
+  expect(moveCommands({ kind: 'mcp', name: 'a', from: 'local', to: 'remove' }, config, '/w', '/w/sub', '/h')).toEqual([{ argv: ['claude', 'mcp', 'remove', '-s', 'local', 'a'], cwd: '/w/sub' }])
+  expect(moveCommands({ kind: 'skills', name: 'x', from: 'project', to: 'remove' }, undefined, '/w', '/w', '/h')).toEqual([{ argv: ['/usr/bin/trash', '/w/.claude/skills/x'], cwd: '/w' }])
+  expect(moveCommands({ kind: 'mcp', name: 'a', from: 'claude.ai', to: 'remove' }, config, '/w', '/w', '/h')).toBe("can't remove from claude.ai")
+  expect(moveCommands({ kind: 'skills', name: '..', from: 'user', to: 'remove' }, undefined, '/w', '/w', '/h')).toBe("can't move a skill named ..")
+})
+
+test('a move takes two presses, then runs the CLI and says so', async ($, on) => {
+  world(on, { front: 'iTerm2', tty: '/dev/ttys003', ps: '  202 claude\n', sessions: { '202': 'agent-a' } })
+  on('session.id', () => ({ value: 'agent-a' }))
+  on('tool.list', () => ({ value: [{ name: 'mcp__blender__render', description: '', mcp: true }] }))
+  on('session.usage', () => ({
+    value: { context: { breakdown: { skills: { totalSkills: 1, includedSkills: 1, tokens: 1, skillFrontmatter: [{ name: 'humanizer', source: 'userSettings', tokens: 1 }] } } } } as never,
+  }))
+  on('fs.exists', (_, e) => ({ value: e.path === '/home/me/.claude/skills/humanizer' }))
+  const clock = mock.clock(on)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await clock.advance(500)
+  await clock.settle()
+  await clock.advance(500)
+  await clock.settle()
+  expect(JSON.parse(files['/home/me/.config/spine/mcp/agent-a.json'] ?? '{}').dirs).toEqual(['/work/app'])
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal', viewport: { columns: 160, rows: 40, isFullscreen: true } })
+  const drawn = async () => (await ui.findAll({})).filter(t => t.type === 'Text' || t.type === 'Button').map(t => t.text).join('\n')
+  // A project server can go to local or user.
+  await ui.press({ key: 'mcp:blender' })
+  expect(await drawn()).toContain('▾ blender  1  project\n  move to local\n  move to user\n  remove\n  render')
+  // The first press only arms it.
+  await ui.press({ key: 'move:mcp:blender:user' })
+  expect(await drawn()).toContain('  press again: move blender project → user')
+  expect(ran).toEqual([])
+  await ui.press({ key: 'move:mcp:blender:user' })
+  await clock.settle()
+  expect(ran).toEqual([
+    { argv: ['claude', 'mcp', 'add-json', '-s', 'user', 'blender', '{}'], cwd: '/work/app' },
+    { argv: ['claude', 'mcp', 'remove', '-s', 'project', 'blender'], cwd: '/work/app' },
+  ])
+  expect(await drawn()).toContain('  moved to user; new sessions pick it up')
+  // Every session reads its scopes again after a move.
+  expect(JSON.parse(files['/home/me/.config/spine/scopes.json'] ?? '{}').at).toBeGreaterThan(0)
+
+  // A user skill moves on its own, into the project.
+  ran.length = 0
+  await ui.press({ key: 'skills:user' })
+  expect(await drawn()).toContain('▾ user  1\n  humanizer  → project\n  humanizer  remove')
+  await ui.press({ key: 'move:skills:humanizer:project' })
+  await ui.press({ key: 'move:skills:humanizer:project' })
+  await clock.settle()
+  expect(ran).toEqual([
+    { argv: ['mkdir', '-p', '/work/app/.claude/skills'], cwd: '/work/app' },
+    { argv: ['mv', '-n', '/home/me/.claude/skills/humanizer', '/work/app/.claude/skills/humanizer'], cwd: '/work/app' },
+  ])
+  expect(await drawn()).toContain('  moved to project; new sessions pick it up')
+
+  // Removing a server keeps its config first, then takes it out with the CLI.
+  ran.length = 0
+  await ui.press({ key: 'mcp:blender' })
+  await ui.press({ key: 'move:mcp:blender:remove' })
+  expect(await drawn()).toContain('  press again: remove blender from project')
+  expect(ran).toEqual([])
+  await ui.press({ key: 'move:mcp:blender:remove' })
+  await clock.settle()
+  expect(ran).toEqual([{ argv: ['claude', 'mcp', 'remove', '-s', 'project', 'blender'], cwd: '/work/app' }])
+  expect(JSON.parse(files['/home/me/.config/spine/removed-mcp.json'] ?? '[]')).toMatchObject([{ name: 'blender', scope: 'project', dir: '/work/app', config: {} }])
+  expect(await drawn()).toContain('  removed; its config is kept in ~/.config/spine/removed-mcp.json')
+
+  // Removing a skill sends its folder to the Trash.
+  ran.length = 0
+  await ui.press({ key: 'skills:user' })
+  await ui.press({ key: 'move:skills:humanizer:remove' })
+  await ui.press({ key: 'move:skills:humanizer:remove' })
+  await clock.settle()
+  expect(ran).toEqual([{ argv: ['/usr/bin/trash', '/home/me/.claude/skills/humanizer'], cwd: '/work/app' }])
+  expect(await drawn()).toContain('  removed; its folder is in the Trash')
+  await ui.unmount()
+})
+
+test('claude.ai connectors, off and on for one project, on their own', () => {
+  expect(connectorName('claude_ai_Seer_Helm')).toBe('claude.ai Seer Helm')
+  expect(connectorName('claude_ai_helm-root')).toBe('claude.ai helm-root')
+  expect(connectorName('playwright')).toBeUndefined()
+  const claudeJson = { projects: { '/w': { disabledMcpServers: ['claude.ai Gmail', 'notion', 'claude.ai Seer Helm'] }, '/other': { disabledMcpServers: ['claude.ai X'] } } }
+  expect(disabledHere(['/w'], claudeJson)).toEqual(['claude.ai Gmail', 'notion', 'claude.ai Seer Helm'])
+  expect(disabledHere(['/nowhere'], claudeJson)).toEqual([])
+  // Off and not connected: a row of its own. Off but still connected (turned off while running): marked off. Not a connector: no row.
+  expect(withConnectors([{ name: 'claude_ai_Seer_Helm', tools: 3, scope: 'claude.ai' }, { name: 'claude_ai_ORM', tools: 2, scope: 'claude.ai' }], disabledHere(['/w'], claudeJson))).toEqual([
+    { name: 'claude_ai_Seer_Helm', tools: 3, scope: 'claude.ai', display: 'claude.ai Seer Helm', off: true },
+    { name: 'claude_ai_ORM', tools: 2, scope: 'claude.ai', display: 'claude.ai ORM' },
+    { name: 'claude_ai_Gmail', tools: 0, scope: 'claude.ai', display: 'claude.ai Gmail', off: true },
+  ])
+  // Off rows last, dim, no count.
+  expect(mcpLines([{ name: 'claude_ai_Gmail', tools: 0, scope: 'claude.ai', off: true }, { name: 'a', tools: 1, scope: 'user' }], 9)).toEqual([
+    { text: 'a      1  user', isProject: false, isOff: false, name: 'a' },
+    { text: 'Gmail  –  claude.ai · off here', isProject: false, isOff: true, name: 'claude_ai_Gmail' },
+  ])
+  // Toggling changes only that project's list, and keeps everything else in the file.
+  const file = { numStartups: 3, projects: { '/w': { allowedTools: ['x'], disabledMcpServers: ['notion'] }, '/other': { a: 1 } } }
+  expect(withConnectorOff(file, '/w', 'claude.ai ORM', true)).toEqual({ numStartups: 3, projects: { '/w': { allowedTools: ['x'], disabledMcpServers: ['notion', 'claude.ai ORM'] }, '/other': { a: 1 } } })
+  expect(withConnectorOff(withConnectorOff(file, '/w', 'claude.ai ORM', true), '/w', 'claude.ai ORM', false)).toEqual(file)
+  // Twice off is once off.
+  expect(withConnectorOff(withConnectorOff(file, '/w', 'claude.ai ORM', true), '/w', 'claude.ai ORM', true)?.projects).toEqual({ '/w': { allowedTools: ['x'], disabledMcpServers: ['notion', 'claude.ai ORM'] }, '/other': { a: 1 } })
+  expect(withConnectorOff(file, '/nowhere', 'claude.ai ORM', true)).toBeNull()
+})
+
+test('off here writes the project entry of ~/.claude.json, and on here takes it back', async ($, on) => {
+  const claudeJson = { numStartups: 3, projects: { '/work/app': { allowedTools: [], disabledMcpServers: ['claude.ai Gmail'] } } }
+  world(on, { front: 'iTerm2', tty: '/dev/ttys003', ps: '  202 claude\n', sessions: { '202': 'agent-a' }, claudeJson })
+  on('session.id', () => ({ value: 'agent-a' }))
+  on('tool.list', () => ({ value: [{ name: 'mcp__claude_ai_ORM__search', description: '', mcp: true }] }))
+  const clock = mock.clock(on)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await clock.advance(500); await clock.settle(); await clock.advance(500); await clock.settle()
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal', viewport: { columns: 160, rows: 40, isFullscreen: true } })
+  const drawn = async () => (await ui.findAll({})).filter(t => t.type === 'Text' || t.type === 'Button').map(t => t.text).join('\n')
+  // The one already off is listed though it gave no tools, after the rest.
+  expect(await drawn()).toContain('(1 off here)')
+  expect(await drawn()).toContain('▸ ORM    1  claude.ai\n▸ Gmail  –  claude.ai · off here')
+  await ui.press({ key: 'mcp:claude_ai_ORM' })
+  expect(await drawn()).toContain('▾ ORM    1  claude.ai\n  off here\n  search')
+  // One press: written to a temporary file, then renamed over ~/.claude.json.
+  await ui.press({ key: 'toggle:claude_ai_ORM' })
+  await clock.settle()
+  expect(JSON.parse(files['/home/me/.claude.json.spine-tmp'] ?? '{}')).toEqual({ numStartups: 3, projects: { '/work/app': { allowedTools: [], disabledMcpServers: ['claude.ai Gmail', 'claude.ai ORM'] } } })
+  expect(ran).toContainEqual({ argv: ['mv', '-f', '/home/me/.claude.json.spine-tmp', '/home/me/.claude.json'], cwd: undefined })
+  expect(await drawn()).toContain('  off here; new sessions in this project skip it (or /mcp now)')
+  // The one off already turns back on.
+  await ui.press({ key: 'mcp:claude_ai_Gmail' })
+  expect(await drawn()).toContain("▾ Gmail  –  claude.ai · off here\n  on here\n  off for this project: new sessions here don't load it")
+  await ui.press({ key: 'toggle:claude_ai_Gmail' })
+  await clock.settle()
+  expect(JSON.parse(files['/home/me/.claude.json.spine-tmp'] ?? '{}').projects['/work/app'].disabledMcpServers).toEqual([])
+  expect(await drawn()).toContain('  on here; new sessions in this project load it (or /mcp now)')
+  await ui.unmount()
+})
+
+test('the wake line turns wake on and off for the session shown', async ($, on) => {
+  world(on, { front: 'iTerm2', tty: '/dev/ttys003', ps: '  202 claude\n', sessions: { '202': 'agent-a' } })
+  on('session.id', () => ({ value: 'agent-b' }))
+  const clock = mock.clock(on)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await clock.advance(500); await clock.settle(); await clock.advance(500); await clock.settle()
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal', viewport: { columns: 160, rows: 40, isFullscreen: true } })
+  const drawn = async () => (await ui.findAll({})).filter(t => t.type === 'Text' || t.type === 'Button').map(t => t.text).join('\n')
+  expect(await drawn()).toContain('wake: off')
+  // The pane shows agent-a, not this session: the setting is agent-a's.
+  await ui.press({ key: 'wake' })
+  expect(JSON.parse(files['/home/me/.config/spine/wake/agent-a.json'])).toEqual({ on: true })
+  expect(files['/home/me/.config/spine/wake/agent-b.json']).toBeUndefined()
+  expect(await drawn()).toContain('wake: on · reports Spine messages when idle')
+  // Still on after the next poll reads the file back.
+  await clock.advance(500); await clock.settle()
+  expect(await drawn()).toContain('wake: on · reports Spine messages when idle')
+  await ui.press({ key: 'wake' })
+  expect(files['/home/me/.config/spine/wake/agent-a.json']).toBeUndefined()
+  await clock.advance(500); await clock.settle()
+  expect(await drawn()).toContain('wake: off')
+  await ui.unmount()
 })

@@ -24,7 +24,7 @@ A coordination backend for AI agents, plus a Claude Code plugin that connects ev
 | `packages/server` | Hono + SQLite API, SSE `/events`, dashboard at `/`, read-only HUD at `/hud` |
 | `packages/hooks` | the lifecycle hook (bundled to `plugin/dist/hook.js`) |
 | `packages/mcp` | the MCP server (bundled to `plugin/dist/mcp.js`) |
-| `plugin/` | the Claude Code plugin: hooks, MCP, `spine` skill, `/spine:status`, `/spine:inbox`, `/spine:send`, `/spine:pause`, and the focus pane (`hooks/focus.tsx`, see [OPERATIONS](docs/OPERATIONS.md#focus-pane)) |
+| `plugin/` | the Claude Code plugin: hooks, MCP, `spine` skill, `/spine:status`, `/spine:inbox`, `/spine:send`, `/spine:pause`, the focus pane (`hooks/focus.tsx`, see [OPERATIONS](docs/OPERATIONS.md#focus-pane)), and the terminal pane (`hooks/terminal.ts`, see [OPERATIONS](docs/OPERATIONS.md#terminal-pane)) |
 | `deploy/` | launchd service and `deploy.sh` for the studio machine |
 
 ## Develop
