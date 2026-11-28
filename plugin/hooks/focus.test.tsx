@@ -76,6 +76,7 @@ function world(on: On, w: World) {
     // The mod's own mkdir of ~/.config/spine/mcp is not a move.
     const isMove = e.argv[0] === 'claude' || e.argv[0] === 'mv' || e.argv[0] === '/usr/bin/trash' || (e.argv[0] === 'mkdir' && !!e.argv[2]?.endsWith('/.claude/skills'))
     if (isMove) ran.push({ argv: e.argv, cwd: e.init?.cwd })
+    if (e.argv[0] === 'rm' && e.argv[1] === '-f') delete files[e.argv[2]]
     const ok = (stdout: string) => ({ value: { exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } })
     if (e.argv[0] === 'sh') return ok(`"LSDisplayName"="${w.front}"`)
     if (e.argv[0] === 'osascript') probes++
@@ -611,5 +612,30 @@ test('off here writes the project entry of ~/.claude.json, and on here takes it 
   await clock.settle()
   expect(JSON.parse(files['/home/me/.claude.json.spine-tmp'] ?? '{}').projects['/work/app'].disabledMcpServers).toEqual([])
   expect(await drawn()).toContain('  on here; new sessions in this project load it (or /mcp now)')
+  await ui.unmount()
+})
+
+test('the wake line turns wake on and off for the session shown', async ($, on) => {
+  world(on, { front: 'iTerm2', tty: '/dev/ttys003', ps: '  202 claude\n', sessions: { '202': 'agent-a' } })
+  on('session.id', () => ({ value: 'agent-b' }))
+  const clock = mock.clock(on)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await clock.advance(500); await clock.settle(); await clock.advance(500); await clock.settle()
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal', viewport: { columns: 160, rows: 40, isFullscreen: true } })
+  const drawn = async () => (await ui.findAll({})).filter(t => t.type === 'Text' || t.type === 'Button').map(t => t.text).join('\n')
+  expect(await drawn()).toContain('wake: off')
+  // The pane shows agent-a, not this session: the setting is agent-a's.
+  await ui.press({ key: 'wake' })
+  expect(JSON.parse(files['/home/me/.config/spine/wake/agent-a.json'])).toEqual({ on: true })
+  expect(files['/home/me/.config/spine/wake/agent-b.json']).toBeUndefined()
+  expect(await drawn()).toContain('wake: on · reports Spine messages when idle')
+  // Still on after the next poll reads the file back.
+  await clock.advance(500); await clock.settle()
+  expect(await drawn()).toContain('wake: on · reports Spine messages when idle')
+  await ui.press({ key: 'wake' })
+  expect(files['/home/me/.config/spine/wake/agent-a.json']).toBeUndefined()
+  await clock.advance(500); await clock.settle()
+  expect(await drawn()).toContain('wake: off')
   await ui.unmount()
 })

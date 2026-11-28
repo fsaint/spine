@@ -164,6 +164,23 @@ The same module (`plugin/hooks/terminal.ts`) gives each session a real shell in 
 
 It needs iTerm2 and the same macOS permission to control it as the focus pane.
 
+### Wake
+
+Off by default, per session. With wake on, a session that is idle when Spine messages arrive starts a turn of its own to tell you about them. Without it, messages wait for your next prompt.
+
+- Turn it on or off with `/spine-wake` (or `/spine-wake on|off`), or press the `wake:` line under the status in the focus pane. The pane sets it for the session it shows, which may be another tab's.
+- The setting is a file, `~/.config/spine/wake/<session>.json`. It is removed when the session ends.
+- Every 15 s the session's own module (`plugin/hooks/wake.ts`) checks the file. If wake is on and no turn is running, it peeks at `/inbox?since=<cursor>&peek=1`, using the cursor the prompt hook keeps. Peeking marks nothing read.
+- Requests, replies and TODO changes wake it. Agents joining or leaving don't.
+- A wake is one `$.prompt.submit`, headed "Spine wake". It lists what arrived and says to report it and stop. It runs the `UserPromptSubmit` hook like a typed prompt, so the messages also arrive with their usual framing and the cursor moves on.
+- What arrives stays a proposal. The skill says a wake is not a go, and the agent should report and wait for you.
+- Guards:
+  - never in an unattended run;
+  - never in a read-only project (`~/git/seer_ai`, `~/git/seer_support`, `~/git/central`);
+  - at most one wake every 3 minutes;
+  - never twice for the same messages.
+- Each wake costs one model turn.
+
 Test both with `claude plugin test plugin`; vitest skips `plugin/`, and the build leaves `*.test.ts` and `*.test.tsx` out of the zip.
 
 ## Deploying

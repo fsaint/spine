@@ -4,6 +4,7 @@ import type { EngineInterface as $, Register } from 'claude-code'
 import type { Focus, FocusAgent, FocusArtifact, FocusCache, FocusMcp, FocusSkillGroup, FocusSkills, FocusUse, FocusView, McpCache, Scope, ScopeFilter, SnapshotCache, Uses } from '../types'
 import { bannerLines, bannerName } from './banner'
 import { declareTerminal, registerTerminal } from './terminal'
+import { isWakeOn, registerWake, setWake, startWake } from './wake'
 
 // The focus pane: follows the focused iTerm2 tab and shows its Spine session
 // and the newest artifacts in its project.
@@ -37,10 +38,10 @@ const SKILLS_MS = 60000
 /** How many uses a session keeps, and how many the pane lists. */
 const RECENT_KEPT = 12
 const RECENT_SHOWN = 5
-const EMPTY: Focus = { agent: null, artifacts: [], note: null, mcp: [], skills: null, recent: [], dirs: [], updatedAt: null }
+const EMPTY: Focus = { agent: null, artifacts: [], note: null, mcp: [], skills: null, recent: [], dirs: [], wake: false, updatedAt: null }
 
 // Change the tag when Focus's fields change: it declines what an earlier version stored.
-const focus = atom({ plugin: 'spine', key: 'focus' } as const, EMPTY, { shape: 'focus-7' })
+const focus = atom({ plugin: 'spine', key: 'focus' } as const, EMPTY, { shape: 'focus-8' })
 
 // What this session used, kept across reloads of the plugin. Change the tag when Uses's fields change.
 const uses = atom({ plugin: 'spine', key: 'uses' } as const, { mcp: {}, skills: {} } as Uses, { shape: 'uses-1' })
@@ -625,12 +626,12 @@ async function publishMcp($: $, h: string, now: number) {
   }
 }
 
-function compose(f: FocusCache, snap: SnapshotCache | null, own: McpCache | null = null): Focus {
+function compose(f: FocusCache, snap: SnapshotCache | null, own: McpCache | null = null, wake = false): Focus {
   const id = f.targetId
   const agent = (id && (snap?.agents.find(a => a.id === id) ?? snap?.extra[id])) || null
   const artifacts = agent && snap ? snap.artifacts.filter(x => x.agent_id && snap.projects[x.agent_id] === agent.project_id).slice(0, 8) : []
   const note = f.note ?? (id && !agent && snap ? 'session not known to Spine' : null)
-  return { agent, artifacts, note, mcp: agent ? (own?.servers ?? []) : [], skills: agent ? (own?.skills ?? null) : null, recent: agent ? (own?.recent ?? []) : [], dirs: agent ? (own?.dirs ?? []) : [], updatedAt: new Date().toISOString() }
+  return { agent, artifacts, note, mcp: agent ? (own?.servers ?? []) : [], skills: agent ? (own?.skills ?? null) : null, recent: agent ? (own?.recent ?? []) : [], dirs: agent ? (own?.dirs ?? []) : [], wake: !!agent && wake, updatedAt: new Date().toISOString() }
 }
 
 async function show($: $, next: Focus) {
@@ -690,6 +691,7 @@ async function poll($: $) {
     const focusPath = `${h}/.config/spine/focus.json`
     const snapPath = `${h}/.config/spine/snapshot.json`
     const mcpOf = async (id: string | null) => (id ? await readJson<McpCache>($, `${h}/.config/spine/mcp/${id}.json`) : null)
+    const wakeOf = async (id: string | null) => !!id && (await isWakeOn($, h, id))
     let f = await readJson<FocusCache>($, focusPath)
     if (!f || stale(f.probedAt, now, PROBE_MS)) {
       f = await probe($, h, f, now)
@@ -697,7 +699,7 @@ async function poll($: $) {
     }
     // Draw from what is cached first; fetch after, off the switch path.
     const snap = await readJson<SnapshotCache>($, snapPath)
-    await show($, compose(f, snap, await mcpOf(f.targetId)))
+    await show($, compose(f, snap, await mcpOf(f.targetId), await wakeOf(f.targetId)))
     const missing = !!f.targetId && !snap?.agents.some(a => a.id === f!.targetId) && !snap?.extra[f.targetId]
     if (!fetching && (!snap || stale(snap.at, now, missing ? MISS_MS : SNAP_MS))) {
       fetching = true
@@ -706,7 +708,7 @@ async function poll($: $) {
         .then(async () => {
           const fresh = await readJson<SnapshotCache>($, snapPath)
           const latest = (await readJson<FocusCache>($, focusPath)) ?? f!
-          await show($, compose(latest, fresh, await mcpOf(latest.targetId)))
+          await show($, compose(latest, fresh, await mcpOf(latest.targetId), await wakeOf(latest.targetId)))
         })
         .catch(() => undefined)
         .finally(() => {
@@ -720,10 +722,12 @@ async function poll($: $) {
 
 export const register: Register = on => {
   registerTerminal(on)
+  registerWake(on)
 
   on('session.start', async ($, e, next) => {
     await $.command.register({ name: 'spine-focus', description: 'Show the Spine session in the focused iTerm2 tab' })
     await declareTerminal($).catch(() => undefined)
+    await startWake($).catch(() => undefined)
     void $.ui.open({ id: PANE, title: 'Spine focus' })
     $.clock.every(POLL_MS, () => void poll($))
     return next(e)
@@ -811,7 +815,7 @@ export const register: Register = on => {
         ...(armed && warn ? [<Text color="warning">{'  its env or headers would go into .mcp.json, which is usually committed'}</Text>] : []),
       ]
     }
-    const movedLine = (row: string) => (v.moved?.row === row ? [<Text color={/^((re)?moved|o(n|ff) here)/.test(v.moved.text) ? 'success' : v.moved.text.endsWith('…') ? 'subtle' : 'warning'}>{`  ${v.moved.text}`}</Text>] : [])
+    const movedLine = (row: string) => (v.moved?.row === row ? [<Text color={/^((re)?moved|o(n|ff) here|wake o(n|ff))/.test(v.moved.text) ? 'success' : v.moved.text.endsWith('…') ? 'subtle' : 'warning'}>{`  ${v.moved.text}`}</Text>] : [])
     const opened = (kind: 'mcp' | 'skills', name: string, names: readonly string[] | undefined) => {
       const row = `${kind}:${name}`
       if (kind === 'mcp') {
@@ -871,6 +875,14 @@ export const register: Register = on => {
         ...(open ? opened(kind, name, names(name)) : []),
       ]
     }
+    // Wake for the session shown, which may not be this one: its own module reads the file.
+    const pressWake = async () => {
+      const h = await home($)
+      if (!h) return
+      const text = await setWake($, h, a.id, a.cwd, !f.wake)
+      await update($, view, x => ({ ...x, confirm: null, moved: { row: 'wake', text } }))
+      await update($, focus, x => (x.agent?.id === a.id ? { ...x, wake: !f.wake && text.startsWith('wake on') } : x))
+    }
     const skillRows = skills.length + ran.length
     const notes: [number, string][] = [
       [f.mcp.filter(m => m.scope === 'local').length, 'local'],
@@ -905,6 +917,10 @@ export const register: Register = on => {
           ● {status}
         </Text>
         {a.status === 'waiting' && a.waiting_reason && <Text wrap="truncate-end">  {a.waiting_reason}</Text>}
+        <Button key="wake" plain dimColor={!f.wake} onPress={pressWake}>
+          {f.wake ? 'wake: on · reports Spine messages when idle' : 'wake: off'}
+        </Button>
+        {movedLine('wake')}
         {a.current_task && <Text wrap="truncate-end">Task: {a.current_task}</Text>}
         {progress.map((line, i) => (
           <Text dimColor>

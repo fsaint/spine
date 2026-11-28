@@ -39,6 +39,8 @@ export type Focus = {
   recent: FocusUse[]
   /** That session's root and working directory: where a move to `project` or `local` lands. */
   dirs: string[]
+  /** Whether that session has wake on: it starts a turn to report Spine messages that arrive while it's idle. */
+  wake: boolean
   updatedAt: string | null
 }
 
