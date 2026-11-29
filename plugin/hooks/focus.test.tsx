@@ -668,3 +668,21 @@ test('the wake line turns wake on and off for the session shown', async ($, on) 
   expect(await drawn()).toContain('wake: off')
   await ui.unmount()
 })
+
+test('off the terminal the pane shows its own session and leaves iTerm2 alone', async ($, on) => {
+  // iTerm2 is in front with another session focused: a Desktop pane ignores it.
+  world(on, { front: 'iTerm2', tty: '/dev/ttys004', ps: '  303 claude\n', sessions: { '303': 'agent-b' } })
+  on('session.id', () => ({ value: 'agent-a' }))
+  on('session.surfaces', () => ({ value: ['desktop'] }))
+  const clock = mock.clock(on)
+  probes = 0
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await clock.advance(70_000)
+  await clock.settle()
+  const shown = await texts($)
+  expect(shown).toContain('hud work')
+  expect(shown).not.toContain('mail sweep')
+  expect(probes).toBe(0)
+  expect(files['/home/me/.config/spine/focus.json']).toBeUndefined()
+  expect(usage.flatMap(u => u.buckets)).toEqual([])
+})

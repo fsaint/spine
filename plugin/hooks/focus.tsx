@@ -674,6 +674,16 @@ async function renamed($: $, name: string) {
   await update($, focus, f => (f.agent?.id === self ? { ...f, agent: { ...f.agent, session_name: name } } : f))
 }
 
+/** This session's id when nothing draws it in a terminal (Desktop, VS Code); null to follow iTerm2. */
+async function ownSession($: $): Promise<string | null> {
+  try {
+    const surfaces = await $.session.surfaces()
+    return surfaces.length && !surfaces.includes('terminal') ? await $.session.id() : null
+  } catch {
+    return null
+  }
+}
+
 async function poll($: $) {
   if (probing) return
   probing = true
@@ -687,14 +697,18 @@ async function poll($: $) {
     const mcpOf = async (id: string | null) => (id ? await readJson<McpCache>($, `${h}/.config/spine/mcp/${id}.json`) : null)
     const wakeOf = async (id: string | null) => !!id && (await isWakeOn($, h, id))
     const pane = (await $.ui.panes()).find(p => p.id === PANE)
+    // Off the terminal (Desktop, VS Code) the pane sits in its session's own window: it shows that
+    // session, never probes iTerm2 or writes the shared focus.json, and counts no time in front.
+    const own = await ownSession($)
+    let f = own ? { probedAt: now, targetId: own, note: null, termId: null } : await readJson<FocusCache>($, focusPath)
     // An undrawn pane only counts time in front, so it probes at half a bucket.
-    let f = await readJson<FocusCache>($, focusPath)
-    if (!f || stale(f.probedAt, now, pane?.isPlaced ? PROBE_MS : BUCKET_MS / 2)) {
+    if (!own && (!f || stale(f.probedAt, now, pane?.isPlaced ? PROBE_MS : BUCKET_MS / 2))) {
       f = await probe($, h, f, now)
       await writeJson($, focusPath, f)
     }
+    if (!f) return
     // Time in front counts whether or not the pane is drawn.
-    await measure($, f, now, meter)
+    if (!own) await measure($, f, now, meter)
     lastFlush ??= now
     if (now - lastFlush >= FLUSH_MS) {
       lastFlush = now
@@ -711,7 +725,7 @@ async function poll($: $) {
       void fetchSnapshot($, snapPath, target, now)
         .then(async () => {
           const fresh = await readJson<SnapshotCache>($, snapPath)
-          const latest = (await readJson<FocusCache>($, focusPath)) ?? f!
+          const latest = own ? f! : ((await readJson<FocusCache>($, focusPath)) ?? f!)
           await show($, compose(latest, fresh, await mcpOf(latest.targetId), await wakeOf(latest.targetId)))
         })
         .catch(() => undefined)

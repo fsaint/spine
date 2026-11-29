@@ -104,6 +104,8 @@ It needs no server support:
 3. `ps` finds the `claude` process on that tty, and `sessions/<claude_pid>.json` names its agent.
 4. The agent's details and its project's artifacts come from `/api/snapshot`, with the token from `config.json`.
 
+In Claude Code Desktop or VS Code (any session no terminal draws), the pane sits in its session's own window, so it shows that session instead: it skips steps 1 to 3, doesn't touch the shared `focus.json`, and counts no time in front. A terminal session that the phone app is also attached to still follows iTerm2.
+
 Sessions share two caches in `~/.config/spine/`, so the work doesn't grow with the number of sessions:
 
 - `focus.json` says which agent is focused. Panes poll every 500ms, and the session that finds it older than 400ms probes again. It also remembers the claude pid seen behind each tty, so a tab visited before skips `ps`. The session file still confirms the pid.
