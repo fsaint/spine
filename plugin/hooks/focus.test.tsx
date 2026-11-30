@@ -255,6 +255,28 @@ test('a /rename reaches Spine and the pane at once', async ($, on) => {
   expect(shown).toContain('SPINE')
 })
 
+test('/spine-objective sets the line under the name, and no text clears it', async ($, on) => {
+  world(on, { front: 'iTerm2', tty: '/dev/ttys003', ps: '  202 claude\n', sessions: { '202': 'agent-a' } })
+  on('session.id', () => ({ value: 'agent-a' }))
+  const clock = mock.clock(on)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await clock.advance(500)
+  await clock.settle()
+
+  const run = (args: string) => $.command.run({ command: 'spine-objective', args, origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 160 } })
+  expect((await run('  Wake:   design the guards ')).text).toBe('Objective set: Wake: design the guards')
+  expect(patches.at(-1)).toEqual({ url: 'https://spine.test/agents/self', session: 'agent-a', body: JSON.stringify({ objective: 'Wake: design the guards' }) })
+  expect(await texts($)).toContain('hud work\nWake: design the guards\nspine')
+  // Other panes read it from the shared snapshot cache.
+  await clock.advance(500)
+  expect(await texts($)).toContain('Wake: design the guards')
+
+  expect((await run('')).text).toBe('Objective cleared.')
+  expect(patches.at(-1)?.body).toBe(JSON.stringify({ objective: null }))
+  expect(await texts($)).not.toContain('Wake: design the guards')
+  expect((await run('x'.repeat(201))).text).toContain('too long')
+})
+
 test("shows the focused session's MCP servers, published by that session", async ($, on) => {
   world(on, { front: 'iTerm2', tty: '/dev/ttys003', ps: '  202 claude\n', sessions: { '202': 'agent-a' } })
   on('session.id', () => ({ value: 'agent-a' }))

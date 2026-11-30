@@ -21592,6 +21592,8 @@ var PatchSelfSchema = external_exports.object({
   delegating: external_exports.string().nullish(),
   /** Display name, e.g. from Claude Code's /rename. */
   session_name: external_exports.string().trim().min(1).max(120).optional(),
+  /** What Felipe set this session to work on; empty or null clears it. */
+  objective: external_exports.string().trim().max(200).nullish(),
   terminal: TerminalSchema.optional()
 });
 var ProgressSchema2 = external_exports.object({ message: external_exports.string().min(1) });

@@ -281,6 +281,24 @@ describe('rename', () => {
   });
 });
 
+describe('objective', () => {
+  it('sets the objective, keeps it across a re-register, and clears it with empty or null', async () => {
+    const a = await agent('o1');
+    expect((await a.me()).agent.objective).toBeNull();
+    await a.patchSelf({ objective: '  Wake: design the guards  ' });
+    expect((await a.me()).agent.objective).toBe('Wake: design the guards');
+    // A resumed session registers again; the objective stays.
+    await a.register({ session_id: 'o1', host: 'mac', cwd: '/x', kind: 'claude-code' });
+    expect((await a.me()).agent.objective).toBe('Wake: design the guards');
+    await a.patchSelf({ objective: '' });
+    expect((await a.me()).agent.objective).toBeNull();
+    await a.patchSelf({ objective: 'again' });
+    await a.patchSelf({ objective: null });
+    expect((await a.me()).agent.objective).toBeNull();
+    await expect(a.patchSelf({ objective: 'x'.repeat(201) })).rejects.toMatchObject({ status: 400 });
+  });
+});
+
 describe('terminal', () => {
   it('records the terminal app and tab, and emits agent.moved only when it changes', async () => {
     const c = client('t1');

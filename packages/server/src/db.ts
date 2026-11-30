@@ -140,6 +140,10 @@ const MIGRATIONS: string[] = [
   CREATE INDEX focus_buckets_agent ON focus_buckets(agent_id);
   CREATE INDEX focus_buckets_term ON focus_buckets(term_id);
   `,
+  `
+  -- What Felipe set this session to work on (/spine-objective), shown under its name.
+  ALTER TABLE agents ADD COLUMN objective TEXT;
+  `,
 ];
 
 export function openDb(path: string): DB {

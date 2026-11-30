@@ -151,6 +151,8 @@ Above the artifacts, **Just used** lists the last five things the session used, 
 
 A `/rename` is pushed to Spine at once (`PATCH /agents/self`) instead of waiting for the next prompt. `snapshot.json` is patched as well, so every pane shows the new name straight away.
 
+`/spine-objective <text>` sets what a tab is for, so several tabs in one project can be told apart. The pane shows it in bold under the name, on up to two lines. `/spine-objective` with no text clears it. It is kept on the agent in Spine (`objective`, at most 200 characters) and survives a resume. Only you set it: the agent's own `spine_set_task` sets the separate `Task:` line.
+
 The pane opens on its own in terminals 144 columns or wider. `/spine-focus` opens it in narrower ones. The first run asks macOS for permission to control iTerm2. Warp and Terminal.app are not followed yet.
 
 ### Terminal pane

@@ -26,7 +26,7 @@ Errors are JSON, `{"error": "...", ...extra}`, with a 4xx/5xx status. A `409` on
 |---|---|---|---|
 | POST | `/agents` | `{session_id, host, cwd, git_remote?, git_toplevel?, branch?, session_name?, kind?}` (`kind`: `claude-code`, or `claude-code-headless` for unattended runs) | Registers or re-registers a session, and upserts the project from the git remote |
 | GET | `/agents/self` | | The calling agent and its project |
-| PATCH | `/agents/self` | `{current_task?, waiting?, keep_reason?, delegating?, session_name?}` | A `waiting` string marks the agent waiting; `null` clears it. `keep_reason` keeps an existing reason. A `delegating` string sets status `delegating` (waiting on its own subagents, not on the user); `null` clears only that. `waiting` wins when both are sent. A changed `session_name` emits `agent.renamed` |
+| PATCH | `/agents/self` | `{current_task?, waiting?, keep_reason?, delegating?, session_name?, objective?}` | A `waiting` string marks the agent waiting; `null` clears it. `keep_reason` keeps an existing reason. A `delegating` string sets status `delegating` (waiting on its own subagents, not on the user); `null` clears only that. `waiting` wins when both are sent. A changed `session_name` emits `agent.renamed`. `objective` (at most 200 characters) is what Felipe set the session to work on; empty or `null` clears it, and a re-register keeps it |
 | POST | `/agents/self/heartbeat` | | Updates `last_seen` |
 | DELETE | `/agents/self` | | Marks the agent offline and releases its unfinished requests to the project. Returns `{released}` |
 | GET | `/agents` | `?project=<ref>&all=1` | Live agents; `all=1` includes offline ones |
