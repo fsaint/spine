@@ -122,6 +122,26 @@ python3 -m venv ~/.config/spine/venv && ~/.config/spine/venv/bin/pip install ite
 
 Then turn on iTerm2 **Settings > General > Magic > Enable Python API**. The first time you run `/spine-sort-tabs`, iTerm2 may ask you to allow the connection; allow it. Usage is counted from the moment the plugin loads, so the first sorts mostly group tabs by project.
 
+### Claude Code Desktop and VS Code
+
+On one Mac, the terminal, Desktop's local sessions and the VS Code extension share the same user settings. A plugin installed with the commands in step 1 works in all three, so there's nothing extra to install, and the same `~/.config/spine/config.json` serves them all.
+
+To install from inside the app instead:
+
+- **Desktop:** click **+** next to the prompt box, then **Add plugins** (or **Plugins > Manage plugins**). The docs don't say Desktop can add a marketplace, so add Spine's from the terminal first (step 1), then install or enable it here.
+- **VS Code:** type `/plugins`. On the **Marketplaces** tab add `https://spine.btv.pw/plugin/marketplace.json` (or `fsaint/spine`), then install `spine` on the **Plugins** tab.
+
+After installing or updating, quit and reopen Desktop. VS Code applies plugin changes to open sessions; if a session doesn't show Spine, run **Developer: Reload Window**.
+
+What differs from the terminal:
+
+- **The Spine focus pane shows its own session**, the one in that window, rather than following the front iTerm2 tab.
+- **Time in front isn't counted** for Desktop or VS Code sessions, so they don't move tabs in `/spine-sort-tabs`.
+- **The terminal pane and `/spine-sort-tabs` are iTerm2-only.** Run `/spine-sort-tabs` from a terminal session.
+- **Cloud sessions** (started from claude.ai/code) don't get user-scope plugins, so Spine doesn't run there.
+
+Check it the same way as step 4: the session should appear on the dashboard. If it doesn't, the session lifecycle hooks may not be running in that app; see [Troubleshooting](docs/OPERATIONS.md#troubleshooting).
+
 ### Updating
 
 ```sh
