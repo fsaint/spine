@@ -65,7 +65,7 @@ Do this once on each machine that runs Claude Code. The server must already be d
 - Claude Code.
 - Access to `https://spine.btv.pw`.
 - The Spine token. Get it from a machine that already has Spine, in `~/.config/spine/config.json`, or from studio with `ssh studio cat ~/spine-data/token`. Treat it like a password.
-- Optional, for the focus pane, the terminal pane and `/spine-sort-tabs`: macOS with iTerm2.
+- Optional, for the focus pane, the terminal pane, `/spine-jump` and `/spine-sort-tabs`: macOS with iTerm2.
 
 ### 1. Add the marketplace and install
 
@@ -137,6 +137,7 @@ What differs from the terminal:
 
 - **The Spine focus pane shows its own session**, the one in that window, rather than following the front iTerm2 tab.
 - **Time in front isn't counted** for Desktop or VS Code sessions, so they don't move tabs in `/spine-sort-tabs`.
+- **`/spine-jump` lists only iTerm2 tabs.** It works from a Desktop or VS Code session, but those sessions aren't in the list.
 - **The terminal pane and `/spine-sort-tabs` are iTerm2-only.** Run `/spine-sort-tabs` from a terminal session.
 - **Cloud sessions** (started from claude.ai/code) don't get user-scope plugins, so Spine doesn't run there.
 

@@ -153,6 +153,13 @@ A `/rename` is pushed to Spine at once (`PATCH /agents/self`) instead of waiting
 
 `/spine-objective <text>` sets what a tab is for, so several tabs in one project can be told apart. The pane shows it in bold under the name, on up to two lines. `/spine-objective` with no text clears it. It is kept on the agent in Spine (`objective`, at most 200 characters) and survives a resume. Only you set it: the agent's own `spine_set_task` sets the separate `Task:` line.
 
+`/spine-jump` lists the Claude sessions running in iTerm2 tabs and brings one to the front (`plugin/hooks/jump.ts`).
+
+- `/spine-jump` prints the list, numbered in tab order, and opens it in the pane under **Sessions**. Press a row to jump to its tab. The **Sessions** heading opens and closes the list by hand; the row for the tab in front is marked `›`.
+- `/spine-jump <number>` or `/spine-jump <text>` jumps straight away. The text is matched against the session's name, project and objective. When several match, it lists them and jumps nowhere.
+- A scan is one AppleScript call (about 2 s with 30 tabs) and one `ps`. It runs when you ask for the list and, while the list is open, every 10 s. A jump closes the list. Names and status come from the pane's cached snapshot, so a session Spine doesn't know is listed by the start of its id.
+- It uses AppleScript only: no Python API or `iterm2` package is needed. Tabs with no Claude session are left out. iTerm2 only.
+
 The pane opens on its own in terminals 144 columns or wider. `/spine-focus` opens it in narrower ones. The first run asks macOS for permission to control iTerm2. Warp and Terminal.app are not followed yet.
 
 ### Terminal pane

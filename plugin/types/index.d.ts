@@ -173,6 +173,31 @@ export type SnapshotCache = {
   extra: Record<string, FocusAgent>
 }
 
+/** One Claude session in an iTerm2 tab, as the pane's Sessions list draws it. */
+export type JumpRow = {
+  /** iTerm2's id of the split the session runs in: what a jump selects. */
+  termId: string
+  agentId: string
+  /** `tab 12`, or `w2 tab 3` with more than one window. */
+  where: string
+  /** The session's name, or the start of its id when Spine doesn't know it. */
+  name: string
+  project: string | null
+  /** `online`, `waiting 4m`...; null when Spine doesn't know the session. */
+  status: string | null
+  objective: string | null
+}
+
+/** The Sessions list (/spine-jump): whether the pane draws it, and its last scan. */
+export type Jump = {
+  open: boolean
+  /** When the rows were last scanned (ms); null before the first scan. */
+  at: number | null
+  rows: JumpRow[]
+  /** Why there are no rows, or what the last jump came to when it failed. */
+  note: string | null
+}
+
 /** This session's terminal pane: the iTerm2 split the agent pastes commands into. */
 export type Terminal = {
   /** iTerm2's id of the split. */
@@ -183,6 +208,6 @@ export type Terminal = {
 
 declare module 'claude-code' {
   interface PluginState {
-    spine: { focus: Shaped<Focus>; terminal: Shaped<Terminal | null>; uses: Shaped<Uses>; view: Shaped<FocusView> }
+    spine: { focus: Shaped<Focus>; terminal: Shaped<Terminal | null>; uses: Shaped<Uses>; view: Shaped<FocusView>; jump: Shaped<Jump> }
   }
 }
