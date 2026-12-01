@@ -266,7 +266,8 @@ test('/spine-objective sets the line under the name, and no text clears it', asy
   const run = (args: string) => $.command.run({ command: 'spine-objective', args, origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 160 } })
   expect((await run('  Wake:   design the guards ')).text).toBe('Objective set: Wake: design the guards')
   expect(patches.at(-1)).toEqual({ url: 'https://spine.test/agents/self', session: 'agent-a', body: JSON.stringify({ objective: 'Wake: design the guards' }) })
-  expect(await texts($)).toContain('hud work\nWake: design the guards\nspine')
+  // Right under the big name, before the gap and the plain one.
+  expect(await texts($)).toMatch(/[█▀▄]\S*\s*\nWake: design the guards\n \nhud work\n/)
   // Other panes read it from the shared snapshot cache.
   await clock.advance(500)
   expect(await texts($)).toContain('Wake: design the guards')

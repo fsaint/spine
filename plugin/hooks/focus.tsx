@@ -945,6 +945,9 @@ export const register: Register = on => {
     const skillShown = shownSkills?.groups.reduce((n, g) => n + g.count, 0) ?? 0
     const room = Math.max(0, rows - taken - (servers.length ? servers.length + 2 : 0) - (skillRows ? skillRows + 2 : 0))
 
+    // Right under the title: the big name when there is one, else the plain one.
+    const objectiveLines = objective.map(line => <Text bold>{line}</Text>)
+
     return (
       <Box flexDirection="column">
         {big.map(line => (
@@ -952,13 +955,10 @@ export const register: Register = on => {
             {line || ' '}
           </Text>
         ))}
+        {big.length > 0 && objectiveLines}
         {big.length > 0 && <Text> </Text>}
         <Text bold wrap="truncate-end">{a.session_name ?? a.id.slice(0, 8)}</Text>
-        {objective.map(line => (
-          <Text bold color="claude">
-            {line}
-          </Text>
-        ))}
+        {big.length === 0 && objectiveLines}
         <Text dimColor wrap="truncate-end">
           {a.project_name}
           {a.branch ? ` · ${a.branch}` : ''}
