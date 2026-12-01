@@ -5,6 +5,7 @@ import type { Focus, FocusAgent, FocusArtifact, FocusCache, FocusMcp, FocusSkill
 import { bannerLines, bannerName } from './banner'
 import { registerSortTabs } from './sorttabs'
 import { sessionOnTty } from './tty'
+import { JUMP_EMPTY, JUMP_SHAPE, jumpLines, jumpTo, refreshJump, registerJump, toggleJump } from './jump'
 import { declareTerminal, registerTerminal } from './terminal'
 import { isWakeOn, registerWake, setWake, startWake } from './wake'
 import { BUCKET_MS, FLUSH_MS, Meter, flush, measure } from './usage'
@@ -51,6 +52,9 @@ const uses = atom({ plugin: 'spine', key: 'uses' } as const, { mcp: {}, skills: 
 
 // What the person opened in the pane. Change the tag when FocusView's fields change.
 const view = atom({ plugin: 'spine', key: 'view' } as const, { open: null, allMcp: false, allSkills: false, filter: 'all', confirm: null, moved: null } as FocusView, { shape: 'view-2' })
+
+// The Sessions list, which jump.ts writes: read here through an atom of this file's own.
+const jumpView = atom({ plugin: 'spine', key: 'jump' } as const, JUMP_EMPTY, { shape: JUMP_SHAPE })
 
 let probing = false
 let fetching = false
@@ -737,6 +741,7 @@ async function poll($: $) {
       void loadConfig($).then(c => flush($, c, meter)).catch(() => undefined)
     }
     if (!pane?.isPlaced) return
+    void refreshJump($, now).catch(() => undefined)
     // Draw from what is cached first; fetch after, off the switch path.
     const snap = await readJson<SnapshotCache>($, snapPath)
     await show($, compose(f, snap, await mcpOf(f.targetId), await wakeOf(f.targetId)))
@@ -764,6 +769,7 @@ export const register: Register = on => {
   registerTerminal(on)
   registerWake(on)
   registerSortTabs(on)
+  registerJump(on)
 
   on('session.start', async ($, e, next) => {
     await $.command.register({ name: 'spine-focus', description: 'Show the Spine session in the focused iTerm2 tab' })
@@ -771,6 +777,7 @@ export const register: Register = on => {
     await declareTerminal($).catch(() => undefined)
     await startWake($).catch(() => undefined)
     await $.command.register({ name: 'spine-sort-tabs', description: 'Reorder iTerm2 tabs by project and time in front, most used on the left' }).catch(() => undefined)
+    await $.command.register({ name: 'spine-jump', description: 'List the Claude sessions in iTerm2 tabs and jump to one', argumentHint: '[number or name]' }).catch(() => undefined)
     void $.ui.open({ id: PANE, title: 'Spine focus' })
     $.clock.every(POLL_MS, () => void poll($))
     return next(e)
@@ -807,11 +814,30 @@ export const register: Register = on => {
     const v = await read($, view)
     const a = f.agent
     const rows = Math.max(4, (e.viewport?.rows ?? 24) - 2)
+    // The Sessions list: a heading that opens it, then one button per session; a press jumps to its tab.
+    const j = await read($, jumpView)
+    const jumpText = jumpLines(j.rows, Math.max(10, e.props.bodyColumns - 3))
+    const sessions = [
+      <Button key="jump" plain onPress={() => toggleJump($)}>
+        <Text bold>{`${j.open ? '▾' : '▸'} Sessions${j.open && j.rows.length ? ` · ${j.rows.length}` : ''}`}</Text>
+      </Button>,
+      ...(j.open && j.at === null ? [<Text dimColor>{'  listing…'}</Text>] : []),
+      ...(j.open
+        ? j.rows.map((r, i) => (
+            <Button key={`jump:${r.termId}`} plain dimColor={r.agentId !== a?.id} onPress={() => void jumpTo($, r)}>
+              {`${r.agentId === a?.id ? '›' : ' '} ${jumpText[i]}`}
+            </Button>
+          ))
+        : []),
+      ...(j.open && j.note ? [<Text color="warning">{`  ${j.note}`}</Text>] : []),
+    ]
 
     if (!a) {
       return (
         <Box flexDirection="column">
           <Text dimColor>{f.note ?? 'Focus an iTerm2 tab running Claude Code.'}</Text>
+          <Text> </Text>
+          {sessions}
         </Box>
       )
     }
@@ -825,7 +851,7 @@ export const register: Register = on => {
     const progress = a.last_progress ? wrapLines(a.last_progress, Math.max(10, e.props.bodyColumns - 3), 3) : []
     // What the rest of the pane takes, with three rows kept for artifacts.
     const recent = f.recent.slice(0, RECENT_SHOWN)
-    const taken = 10 + objective.length + (big.length ? big.length + 1 : 0) + Math.max(0, progress.length - 1) + (recent.length ? recent.length + 2 : 0)
+    const taken = 12 + objective.length + (big.length ? big.length + 1 : 0) + Math.max(0, progress.length - 1) + (recent.length ? recent.length + 2 : 0)
     // The two lists share what is left: the servers first, the skills at least three lines.
     const width = Math.max(10, e.props.bodyColumns - 1)
     const left = rows - taken - 2 - Math.min(3, f.artifacts.length)
@@ -980,6 +1006,8 @@ export const register: Register = on => {
           </Text>
         ))}
         {f.note && <Text color="warning" wrap="truncate-end">({f.note})</Text>}
+        <Text> </Text>
+        {sessions}
         {recent.length > 0 && <Text> </Text>}
         {recent.length > 0 && <Text bold>Just used</Text>}
         {recent.map((u, i) => (
