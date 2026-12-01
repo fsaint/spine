@@ -42,6 +42,8 @@ export const PatchSelfSchema = z.object({
   delegating: z.string().nullish(),
   /** Display name, e.g. from Claude Code's /rename. */
   session_name: z.string().trim().min(1).max(120).optional(),
+  /** What Felipe set this session to work on; empty or null clears it. */
+  objective: z.string().trim().max(200).nullish(),
   terminal: TerminalSchema.optional(),
 });
 
@@ -126,6 +128,8 @@ export interface Agent {
   waiting_reason: string | null;
   waiting_since: string | null;
   current_task: string | null;
+  /** What Felipe set this session to work on (/spine-objective), or null. */
+  objective: string | null;
   started_at: string;
   ended_at: string | null;
   last_seen: string;

@@ -95,6 +95,7 @@ export class SpineClient {
     keep_reason?: boolean;
     delegating?: string | null;
     session_name?: string;
+    objective?: string | null;
     terminal?: Terminal;
   }) {
     return this.call<{ agent: AgentView }>('PATCH', '/agents/self', body);

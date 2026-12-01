@@ -198,6 +198,7 @@ export class Store {
       keep_reason?: boolean;
       delegating?: string | null;
       session_name?: string;
+      objective?: string | null;
       terminal?: Terminal;
     },
   ): AgentView {
@@ -210,6 +211,9 @@ export class Store {
       if (patch.session_name !== undefined && patch.session_name !== a.session_name) {
         this.db.prepare('UPDATE agents SET session_name = ? WHERE id = ?').run(patch.session_name, agentId);
         this.emit('agent.renamed', a.project_id, agentId, { from: a.session_name, to: patch.session_name });
+      }
+      if (patch.objective !== undefined) {
+        this.db.prepare('UPDATE agents SET objective = ? WHERE id = ?').run(patch.objective || null, agentId);
       }
       const term = patch.terminal;
       if (term && (term.app !== a.terminal_app || (term.tab ?? null) !== a.terminal_tab || (term.url ?? null) !== a.terminal_url)) {

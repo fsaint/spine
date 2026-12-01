@@ -647,31 +647,53 @@ function stale(at: number | undefined, now: number, ms: number): boolean {
  * name into the snapshot cache, so every pane picks it up at once.
  */
 async function renamed($: $, name: string) {
+  // The hooks sync the name at the next prompt anyway, so a failed PATCH is fine here.
+  await patchAgent($, { session_name: name })
+}
+
+/**
+ * PATCHes this session's agent now, and patches the snapshot cache and the pane
+ * so every pane shows the change at once. False when Spine didn't take it.
+ */
+async function patchAgent($: $, change: Pick<FocusAgent, 'session_name'> | Pick<FocusAgent, 'objective'>): Promise<boolean> {
   const self = await $.session.id()
   const c = await loadConfig($)
+  let ok = false
   if (c) {
     try {
-      await $.http.fetch(`${c.url}/agents/self`, {
+      const r = await $.http.fetch(`${c.url}/agents/self`, {
         method: 'PATCH',
         headers: { authorization: `Bearer ${c.token}`, 'x-spine-session': self, 'content-type': 'application/json' },
-        body: JSON.stringify({ session_name: name }),
+        body: JSON.stringify(change),
       })
+      ok = r.ok
     } catch {
-      // the hooks sync it at the next prompt anyway
+      // reported by the caller
     }
   }
+  if (!ok) return false
   const h = await home($)
   const path = h ? `${h}/.config/spine/snapshot.json` : null
   const snap = path ? await readJson<SnapshotCache>($, path) : null
   if (path && snap) {
-    const patch = (a: FocusAgent) => (a.id === self ? { ...a, session_name: name } : a)
+    const patch = (a: FocusAgent) => (a.id === self ? { ...a, ...change } : a)
     await writeJson($, path, {
       ...snap,
       agents: snap.agents.map(patch),
       extra: Object.fromEntries(Object.entries(snap.extra).map(([k, a]) => [k, patch(a)])),
     })
   }
-  await update($, focus, f => (f.agent?.id === self ? { ...f, agent: { ...f.agent, session_name: name } } : f))
+  await update($, focus, f => (f.agent?.id === self ? { ...f, agent: { ...f.agent, ...change } } : f))
+  return true
+}
+
+/** /spine-objective <text>: what this tab is for, shown in bold under its name. No text clears it. */
+async function setObjective($: $, args: string): Promise<string> {
+  const text = args.trim().replace(/\s+/g, ' ')
+  if (text.length > 200) return `Objective too long (${text.length} characters, 200 at most).`
+  const ok = await patchAgent($, { objective: text || null })
+  if (!ok) return "Couldn't reach Spine; the objective wasn't changed."
+  return text ? `Objective set: ${text}` : 'Objective cleared.'
 }
 
 /** This session's id when nothing draws it in a terminal (Desktop, VS Code); null to follow iTerm2. */
@@ -745,6 +767,7 @@ export const register: Register = on => {
 
   on('session.start', async ($, e, next) => {
     await $.command.register({ name: 'spine-focus', description: 'Show the Spine session in the focused iTerm2 tab' })
+    await $.command.register({ name: 'spine-objective', description: "Set what this tab is for, shown under its name in the Spine pane (no text clears it)", argumentHint: '<objective>' }).catch(() => undefined)
     await declareTerminal($).catch(() => undefined)
     await startWake($).catch(() => undefined)
     await $.command.register({ name: 'spine-sort-tabs', description: 'Reorder iTerm2 tabs by project and time in front, most used on the left' }).catch(() => undefined)
@@ -763,6 +786,8 @@ export const register: Register = on => {
     void used($, 'skill', e.skill)
     return next(e)
   })
+
+  on('command.run', { command: 'spine-objective' }, async ($, e) => ({ text: await setObjective($, e.args) }))
 
   on('command.run', { command: 'spine-focus' }, async $ => {
     await $.ui.open({ id: PANE, title: 'Spine focus' })
@@ -796,10 +821,11 @@ export const register: Register = on => {
     const color = STATUS_COLOR[a.status] ?? 'subtle'
     const big = bannerLines(bannerName(a), Math.max(10, e.props.bodyColumns - 1)) ?? []
     const path = shortPath(a.cwd, homeDir, Math.max(10, e.props.bodyColumns - 1))
+    const objective = a.objective ? wrapLines(a.objective, Math.max(10, e.props.bodyColumns - 1), 2) : []
     const progress = a.last_progress ? wrapLines(a.last_progress, Math.max(10, e.props.bodyColumns - 3), 3) : []
     // What the rest of the pane takes, with three rows kept for artifacts.
     const recent = f.recent.slice(0, RECENT_SHOWN)
-    const taken = 10 + (big.length ? big.length + 1 : 0) + Math.max(0, progress.length - 1) + (recent.length ? recent.length + 2 : 0)
+    const taken = 10 + objective.length + (big.length ? big.length + 1 : 0) + Math.max(0, progress.length - 1) + (recent.length ? recent.length + 2 : 0)
     // The two lists share what is left: the servers first, the skills at least three lines.
     const width = Math.max(10, e.props.bodyColumns - 1)
     const left = rows - taken - 2 - Math.min(3, f.artifacts.length)
@@ -919,6 +945,9 @@ export const register: Register = on => {
     const skillShown = shownSkills?.groups.reduce((n, g) => n + g.count, 0) ?? 0
     const room = Math.max(0, rows - taken - (servers.length ? servers.length + 2 : 0) - (skillRows ? skillRows + 2 : 0))
 
+    // Right under the title: the big name when there is one, else the plain one.
+    const objectiveLines = objective.map(line => <Text bold>{line}</Text>)
+
     return (
       <Box flexDirection="column">
         {big.map(line => (
@@ -926,8 +955,10 @@ export const register: Register = on => {
             {line || ' '}
           </Text>
         ))}
+        {big.length > 0 && objectiveLines}
         {big.length > 0 && <Text> </Text>}
         <Text bold wrap="truncate-end">{a.session_name ?? a.id.slice(0, 8)}</Text>
+        {big.length === 0 && objectiveLines}
         <Text dimColor wrap="truncate-end">
           {a.project_name}
           {a.branch ? ` · ${a.branch}` : ''}

@@ -10,6 +10,8 @@ export type FocusAgent = {
   waiting_reason: string | null
   waiting_since: string | null
   current_task: string | null
+  /** What Felipe set this session to work on (/spine-objective); absent from older servers. */
+  objective?: string | null
   last_progress: string | null
   terminal_app: string | null
   terminal_tab: string | null
