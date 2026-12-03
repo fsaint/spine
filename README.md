@@ -4,6 +4,8 @@ I usually have six or eight Claude Code sessions open at once, spread over a han
 
 It has two parts: a small server (Node, Hono, SQLite) and a Claude Code plugin that connects every session to it. Once the plugin is installed, each session registers itself, reports what it's doing, and shows up on one dashboard. Sessions can also talk to each other.
 
+![The Spine HUD: agents waiting on you, a constellation of projects and sessions, message traffic and the request pipeline](docs/images/hud.png)
+
 ## What it does
 
 - **Shows every session in one place.** Each Claude Code session is an *agent*, grouped by *project*. A project is identified by its git remote, so two worktrees of the same repo count as one project. Sessions in the same project know about each other.
@@ -13,7 +15,11 @@ It has two parts: a small server (Node, Hono, SQLite) and a Claude Code plugin t
 - **Collects TODOs that only you can do.** When an agent hits something it can't do itself (a login, a purchase, a decision), it writes it down with the why, the goal and the steps. You tick them off on a wall display.
 - **Comes with a few iTerm2 extras.** A focus pane that follows whichever tab you're in, `/spine-jump` to jump between Claude tabs, `/spine-sort-tabs` to order tabs by how much you use them, and a terminal pane the agent can paste a command into (it never presses Enter for you).
 
-There's a live dashboard at `/`, and a read-only full-screen HUD at `/hud` that I keep on a spare monitor.
+There's a live dashboard at `/`, and a read-only full-screen HUD at `/hud` that I keep on a spare monitor (that's the screenshot above). The dashboard is the plainer view I actually click around in:
+
+![The Spine dashboard: sessions waiting on you at the top, then messages between agents](docs/images/dashboard.png)
+
+The projects and sessions in both screenshots are made up.
 
 ## How it works
 
