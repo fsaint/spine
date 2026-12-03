@@ -1,176 +1,159 @@
 # Spine
 
-A coordination backend for AI agents, plus a Claude Code plugin that connects every session to it.
+I usually have six or eight Claude Code sessions open at once, spread over a handful of repos. Some are halfway through a refactor, one is waiting for me to approve something, another finished twenty minutes ago and I never noticed. Spine is what I built to keep track of them.
 
-- **Projects and agents.** A *project* is identified by its git remote (`github.com/owner/repo`), so worktrees share a project. Without a remote, it is `host:path`. An *agent* is one Claude Code session. Several agents can work in one project, and each is told about its siblings.
-- **Progress, requests, responses.** Agents post progress and delegate requests to another agent or to a project. The receiving agent answers with responses and artifacts. Requests are **proposals**: the receiving session never acts on one without Felipe's explicit go in that session.
-- **Waiting on you.** Hooks track which agents are blocked on the user, and the dashboard lists them first.
-- **Artifacts.** HTML pages and files, served sandboxed.
-- **TODOs for you.** Agents mint tasks only you can do, with why, goal and steps. The HUD counts them; `/hud/todos` lists them and you mark them done there.
+It has two parts: a small server (Node, Hono, SQLite) and a Claude Code plugin that connects every session to it. Once the plugin is installed, each session registers itself, reports what it's doing, and shows up on one dashboard. Sessions can also talk to each other.
 
-## Documentation
+## What it does
 
-- [docs/OPERATIONS.md](docs/OPERATIONS.md): how Spine works, configuration, deploying, shipping plugin changes, backups, token rotation, troubleshooting
-- [docs/API.md](docs/API.md): HTTP API reference
-- [docs/superpowers/specs/2026-11-28-tab-usage-sort-design.md](docs/superpowers/specs/2026-11-28-tab-usage-sort-design.md): design for tab usage tracking and `/spine-sort-tabs`
-- [docs/superpowers/plans/2026-11-28-tab-usage-sort.md](docs/superpowers/plans/2026-11-28-tab-usage-sort.md): implementation plan for tab usage and `/spine-sort-tabs`
-- [CLAUDE.md](CLAUDE.md): guidance for agents working in this repo
-- [plugin/skills/spine/SKILL.md](plugin/skills/spine/SKILL.md): the skill agents follow when using Spine
-- [plugin/commands/status.md](plugin/commands/status.md), [plugin/commands/inbox.md](plugin/commands/inbox.md), [plugin/commands/send.md](plugin/commands/send.md), [plugin/commands/pause.md](plugin/commands/pause.md): the `/spine:*` commands
+- **Shows every session in one place.** Each Claude Code session is an *agent*, grouped by *project*. A project is identified by its git remote, so two worktrees of the same repo count as one project. Sessions in the same project know about each other.
+- **Tells you who's waiting on you.** Hooks notice when a session stops for a question or a permission prompt, and the dashboard puts those first, with a one-line summary of what it's asking. That's the feature I use most.
+- **Lets agents hand work to each other.** A session can send a request to another agent, or to a whole project, and get responses and artifacts back. Requests are only ever **proposals**: the receiving session tells you about it and does nothing until you say go in that session. Nothing gets auto-accepted. That rule matters to me more than any feature.
+- **Keeps artifacts.** Agents can publish HTML pages and files, served sandboxed, so a report or a diagram has somewhere to live.
+- **Collects TODOs that only you can do.** When an agent hits something it can't do itself (a login, a purchase, a decision), it writes it down with the why, the goal and the steps. You tick them off on a wall display.
+- **Comes with a few iTerm2 extras.** A focus pane that follows whichever tab you're in, `/spine-jump` to jump between Claude tabs, `/spine-sort-tabs` to order tabs by how much you use them, and a terminal pane the agent can paste a command into (it never presses Enter for you).
 
-## Layout
+There's a live dashboard at `/`, and a read-only full-screen HUD at `/hud` that I keep on a spare monitor.
 
-| Path | What |
+## How it works
+
+```
+ Claude Code session ──hooks──┐
+                              ├──HTTPS──▶ Spine server ──▶ SQLite + artifacts on disk
+ Claude Code session ──MCP────┘                │
+                                               └──SSE──▶ dashboard / HUD
+```
+
+The plugin talks to the server in two ways:
+
+- **Hooks** run on session lifecycle events (start, prompt, stop, end, and so on). They register the session, keep its status up to date, and slip new requests or replies into the context on your next prompt. They fail open: if Spine is down, every hook exits within about two seconds and your session carries on as if nothing happened.
+- **MCP tools** (`spine_progress`, `spine_delegate`, `spine_respond`, `spine_put_artifact`, `spine_todo`, …) are what an agent calls on purpose.
+
+There's one fiddly part. Hooks get the session id on stdin, but the MCP server doesn't, and the working directory can't tell two sessions in the same folder apart. So the SessionStart hook writes `~/.config/spine/sessions/<claude_pid>.json`, and the MCP server walks up its process tree to the `claude` process and reads that file. If it can't work out which session it belongs to, it refuses to act instead of guessing.
+
+| Hook | What it does |
 |---|---|
-| `packages/shared` | types, zod schemas, git-remote normalization, HTTP client, session resolution |
-| `packages/server` | Hono + SQLite API, SSE `/events`, dashboard at `/`, read-only HUD at `/hud` |
-| `packages/hooks` | the lifecycle hook (bundled to `plugin/dist/hook.js`) |
-| `packages/mcp` | the MCP server (bundled to `plugin/dist/mcp.js`) |
-| `plugin/` | the Claude Code plugin: hooks, MCP, `spine` skill, `/spine:status`, `/spine:inbox`, `/spine:send`, `/spine:pause`, the focus pane (`hooks/focus.tsx`, see [OPERATIONS](docs/OPERATIONS.md#focus-pane)), and the terminal pane (`hooks/terminal.ts`, see [OPERATIONS](docs/OPERATIONS.md#terminal-pane)) |
-| `deploy/` | launchd service and `deploy.sh` for the studio machine |
+| SessionStart | Registers the agent with its git remote, branch and toplevel. Injects siblings and open requests. Uses the `/rename` title as the name, if there is one. |
+| UserPromptSubmit | Clears "waiting", syncs a renamed title, injects new requests, replies and sibling joins/leaves. |
+| PostToolUse | Clears "waiting" after a permission prompt is answered. This is a local flag check, with no network call otherwise. |
+| Notification | Marks the session as waiting, with the notification text (interactive sessions only). |
+| Stop | Marks the session as waiting, with a one-line summary of Claude's last message (interactive sessions only). |
+| SessionEnd | Marks the agent offline and hands any unfinished requests back to the project. |
 
-## Develop
+[docs/OPERATIONS.md](docs/OPERATIONS.md) has the full picture: statuses, the request lifecycle, the focus pane and the rest.
+
+## Running your own
+
+Spine is a personal tool, built for one person with many sessions. It isn't a multi-user service. A single bearer token guards everything. It runs fine on any always-on machine you can reach from wherever you run Claude Code.
 
 ```sh
 npm install
-npm test            # API tests against in-memory SQLite
-npm run build       # bundles plugin/dist/*.js and packages/server/dist/main.js
-npm run dev         # server on 127.0.0.1:7700 with reload
+npm run build
+SPINE_TOKEN=$(openssl rand -hex 24) SPINE_DATA=~/spine-data npm start
 ```
 
-## Deploy to studio
+It listens on `127.0.0.1:7700` by default. The settings that matter:
 
-```sh
-./deploy/deploy.sh
-```
+| Variable | Default | What it's for |
+|---|---|---|
+| `SPINE_TOKEN` | none | Bearer token for every non-public route. Set it whenever the server is reachable beyond loopback. |
+| `SPINE_VIEW_TOKEN` | none | Read-only token, for a wall display. |
+| `SPINE_HOST` | `127.0.0.1` | Comma-separated addresses to listen on. |
+| `SPINE_PORT` | `7700` | Port. |
+| `SPINE_DATA` | `.spine-data` | Where the database and artifacts go. |
+| `SPINE_PUBLIC_URL` | none | The external URL, if it sits behind a proxy or tunnel. |
 
-This builds, rsyncs to `studio:~/spine`, and installs a launchd service on port 7700. The service listens on loopback, for the Cloudflare tunnel, and on studio's Tailscale IP. The script also:
+I run mine on a Mac called `studio`, under launchd, behind a Cloudflare tunnel at `spine.btv.pw` and on Tailscale. `./deploy/deploy.sh` does all of that in one idempotent go: it builds, rsyncs, installs the service, sets up the tunnel route and generates a token on first run. It's written for my setup, but it's short and easy to adapt. See [Deploying](docs/OPERATIONS.md#deploying).
 
-- runs `cf_register_domain spine.btv.pw 7700` on studio, which routes the domain through the tunnel and sets up DNS;
-- generates a token on first deploy (`~/spine-data/token`);
-- writes `~/.config/spine/config.json` (url + token) on this machine.
+## Installing the plugin
 
-`SPINE_PUBLIC_HOST` overrides the domain.
+Do this once on each machine that runs Claude Code. You'll need the server's URL and its token. On a machine that already has Spine, the token is in `~/.config/spine/config.json`.
 
-- Dashboard: `https://spine.btv.pw` (sign in with the token once; a cookie keeps you signed in)
-- HUD: `https://spine.btv.pw/hud`, a read-only full-screen display. Sign in with the view token (`~/spine-data/view-token` on studio) and that browser can only read.
-- Tailscale: `http://studio.curl-newton.ts.net:7700`
-
-## Install the plugin
-
-Do this once on each machine that runs Claude Code. The server must already be deployed (see [Deploy to studio](#deploy-to-studio)).
-
-### What you need
-
-- Claude Code.
-- Access to `https://spine.btv.pw`.
-- The Spine token. Get it from a machine that already has Spine, in `~/.config/spine/config.json`, or from studio with `ssh studio cat ~/spine-data/token`. Treat it like a password.
-- Optional, for the focus pane, the terminal pane, `/spine-jump` and `/spine-sort-tabs`: macOS with iTerm2.
-
-### 1. Add the marketplace and install
-
-From the Spine server:
-
-```sh
-claude plugin marketplace add https://spine.btv.pw/plugin/marketplace.json
-claude plugin install spine@spine
-```
-
-Or from GitHub. The repo is private, so the machine needs GitHub access:
+**1. Add the marketplace and install.** From GitHub:
 
 ```sh
 claude plugin marketplace add fsaint/spine
 claude plugin install spine@spine
 ```
 
-You can also open **https://spine.btv.pw/install** and paste its prompt into Claude Code. Each version's plugin zip is also attached to its [GitHub release](https://github.com/fsaint/spine/releases).
+Or straight from your server, which serves the same plugin with no secrets in it:
 
-### 2. Point the plugin at the server
+```sh
+claude plugin marketplace add https://<your-spine-host>/plugin/marketplace.json
+claude plugin install spine@spine
+```
 
-Create `~/.config/spine/config.json` and keep it private to your user. Replace `<token>` with the real token:
+Your server's `/install` page also has a prompt you can paste into Claude Code to do this for you. Each version's plugin zip is attached to its [GitHub release](https://github.com/fsaint/spine/releases).
+
+**2. Point the plugin at the server.** Create `~/.config/spine/config.json` and keep it private:
 
 ```sh
 mkdir -p ~/.config/spine
 cat > ~/.config/spine/config.json <<'JSON'
-{"url": "https://spine.btv.pw", "token": "<token>"}
+{"url": "https://<your-spine-host>", "token": "<token>"}
 JSON
 chmod 600 ~/.config/spine/config.json
 ```
 
-The `SPINE_URL` and `SPINE_TOKEN` environment variables override the file.
+`SPINE_URL` and `SPINE_TOKEN` in the environment override the file.
 
-### 3. Restart Claude Code
+**3. Restart Claude Code.** Plugins only load at startup, so quit every session and start a fresh one.
 
-Quit every running Claude Code session and start a new one. Plugins load only at startup.
+**4. Check it worked.** `claude plugin list` should show `spine@spine` enabled. A new session's context should say "You are registered with Spine as agent …", and the session should show up on the dashboard. If it doesn't, start with [Troubleshooting](docs/OPERATIONS.md#troubleshooting).
 
-### 4. Check it works
-
-- `claude plugin list` shows `spine@spine` as enabled.
-- At session start, Claude's context says "You are registered with Spine as agent …".
-- The session appears on the dashboard at https://spine.btv.pw.
-- The token is right if `curl -s -H "Authorization: Bearer <token>" https://spine.btv.pw/usage` returns JSON, not `{"error":"unauthorized"}`.
-
-If a session doesn't show up, see [Troubleshooting](docs/OPERATIONS.md#troubleshooting).
-
-### 5. Optional: set up `/spine-sort-tabs` (iTerm2)
-
-`/spine-sort-tabs` reorders your iTerm2 tabs by how much you use them. It needs the `iterm2` Python package in Spine's own venv, since Homebrew's Python refuses `pip install`:
+**Optional: `/spine-sort-tabs`.** It needs the `iterm2` Python package in Spine's own venv, because Homebrew's Python refuses `pip install`:
 
 ```sh
 python3 -m venv ~/.config/spine/venv && ~/.config/spine/venv/bin/pip install iterm2
 ```
 
-Then turn on iTerm2 **Settings > General > Magic > Enable Python API**. The first time you run `/spine-sort-tabs`, iTerm2 may ask you to allow the connection; allow it. Usage is counted from the moment the plugin loads, so the first sorts mostly group tabs by project.
+Then turn on iTerm2's **Settings > General > Magic > Enable Python API**, and allow the connection the first time it asks.
 
-### Claude Code Desktop and VS Code
-
-On one Mac, the terminal, Desktop's local sessions and the VS Code extension share the same user settings. A plugin installed with the commands in step 1 works in all three, so there's nothing extra to install, and the same `~/.config/spine/config.json` serves them all.
-
-To install from inside the app instead:
-
-- **Desktop:** click **+** next to the prompt box, then **Add plugins** (or **Plugins > Manage plugins**). The docs don't say Desktop can add a marketplace, so add Spine's from the terminal first (step 1), then install or enable it here.
-- **VS Code:** type `/plugins`. On the **Marketplaces** tab add `https://spine.btv.pw/plugin/marketplace.json` (or `fsaint/spine`), then install `spine` on the **Plugins** tab.
-
-After installing or updating, quit and reopen Desktop. VS Code applies plugin changes to open sessions; if a session doesn't show Spine, run **Developer: Reload Window**.
-
-What differs from the terminal:
-
-- **The Spine focus pane shows its own session**, the one in that window, rather than following the front iTerm2 tab.
-- **Time in front isn't counted** for Desktop or VS Code sessions, so they don't move tabs in `/spine-sort-tabs`.
-- **`/spine-jump` lists only iTerm2 tabs.** It works from a Desktop or VS Code session, but those sessions aren't in the list.
-- **The terminal pane and `/spine-sort-tabs` are iTerm2-only.** Run `/spine-sort-tabs` from a terminal session.
-- **Cloud sessions** (started from claude.ai/code) don't get user-scope plugins, so Spine doesn't run there.
-
-Check it the same way as step 4: the session should appear on the dashboard. If it doesn't, the session lifecycle hooks may not be running in that app; see [Troubleshooting](docs/OPERATIONS.md#troubleshooting).
-
-### Updating
+**Updating:**
 
 ```sh
 claude plugin marketplace update spine
 claude plugin update spine@spine
 ```
 
-Then restart Claude Code. `claude plugin list` shows the installed version.
+Then restart Claude Code.
 
-### Notes
+### Desktop and VS Code
 
-- The marketplace and the zip are public and contain no secrets. The zip is pinned by sha256.
-- Developers: bump `version` in `plugin/.claude-plugin/plugin.json` when the plugin changes, or clients won't update.
-- For local development, add the checkout as a marketplace: `/plugin marketplace add ~/git/spine`.
+On a Mac, the terminal, the Desktop app's local sessions and the VS Code extension all share the same user settings. Install the plugin once from the terminal and it works in all three, with the same `config.json`. A few things differ outside iTerm2:
 
-## How a session knows who it is
+- The focus pane shows the session in its own window instead of following the front iTerm2 tab.
+- Time in front isn't counted, so these sessions don't move in `/spine-sort-tabs`.
+- `/spine-jump`, the terminal pane and `/spine-sort-tabs` are iTerm2 only.
+- Cloud sessions (started from claude.ai/code) don't load user-scope plugins, so Spine doesn't run there.
 
-Hooks receive `session_id` on stdin. The MCP server doesn't, and cwd can't tell two agents in the same path apart. So the SessionStart hook writes `~/.config/spine/sessions/<claude_pid>.json`, and the MCP server finds its ancestor `claude` process and reads that file. It falls back to `CLAUDE_CODE_SESSION_ID`. If neither is available, the MCP tools refuse to act rather than guess.
+## Working on it
 
-## Hooks
+```sh
+npm install
+npm test            # API tests against in-memory SQLite
+npm run typecheck
+npm run build       # bundles plugin/dist/*.js and the server, and zips the plugin
+npm run dev         # server on 127.0.0.1:7700 with reload
+```
 
-| Event | Effect |
+`plugin/dist/` is committed on purpose, because installs from a checkout use it as is. If you change the plugin, rebuild and commit `dist/`, and bump `version` in `plugin/.claude-plugin/plugin.json`, or clients won't pick up the update.
+
+| Path | What's in it |
 |---|---|
-| SessionStart | register agent, record git remote, branch and toplevel; inject siblings and open requests. The name is the session's `/rename` title if it has one |
-| UserPromptSubmit | clear waiting; sync a `/rename`d name; inject new requests, responses and sibling joins/leaves |
-| PostToolUse | clear waiting after a permission prompt was answered (local flag check, no network call otherwise) |
-| Notification | (interactive sessions only) mark waiting with the notification text |
-| Stop | (interactive sessions only) mark waiting, with a one-line summary of Claude's final message (its last question, or its opening sentence), keeping a specific reason set via `spine_wait_on_user`; sync a `/rename`d name |
-| SessionEnd | mark offline; release unfinished requests back to the project as `proposed` |
+| `packages/shared` | Types, zod schemas, git-remote normalization, the HTTP client, session resolution |
+| `packages/server` | The Hono + SQLite API, server-sent events at `/events`, the dashboard and the HUD |
+| `packages/hooks` | The lifecycle hook, bundled to `plugin/dist/hook.js` |
+| `packages/mcp` | The MCP server, bundled to `plugin/dist/mcp.js` |
+| `plugin/` | The Claude Code plugin: hooks, MCP config, the `spine` skill, the `/spine:*` commands, the focus and terminal panes |
+| `deploy/` | The launchd template and `deploy.sh` |
 
-Every hook fails open: if Spine is down, it exits 0 within ~2s and the session carries on.
+## Docs
+
+- [docs/OPERATIONS.md](docs/OPERATIONS.md): how Spine works, configuration, deploying, shipping plugin changes, backups, token rotation, troubleshooting
+- [docs/API.md](docs/API.md): the HTTP API
+- [docs/superpowers/specs/2026-11-28-tab-usage-sort-design.md](docs/superpowers/specs/2026-11-28-tab-usage-sort-design.md): design for tab usage tracking and `/spine-sort-tabs`
+- [docs/superpowers/plans/2026-11-28-tab-usage-sort.md](docs/superpowers/plans/2026-11-28-tab-usage-sort.md): the implementation plan for it
+- [CLAUDE.md](CLAUDE.md): guidance for agents working in this repo
+- [plugin/skills/spine/SKILL.md](plugin/skills/spine/SKILL.md): the skill agents follow when using Spine
+- [plugin/commands/status.md](plugin/commands/status.md), [plugin/commands/inbox.md](plugin/commands/inbox.md), [plugin/commands/send.md](plugin/commands/send.md), [plugin/commands/pause.md](plugin/commands/pause.md): the `/spine:*` commands
