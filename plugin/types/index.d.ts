@@ -41,6 +41,10 @@ export type Focus = {
   recent: FocusUse[]
   /** That session's root and working directory: where a move to `project` or `local` lands. */
   dirs: string[]
+  /** That session's CLAUDE_CONFIG_DIR, where its Claude Code keeps `.claude.json`: null when not set, absent until it says. */
+  configDir?: string | null
+  /** The plugins that session's settings name, and which are off for its project. Absent until it says. */
+  plugins?: FocusPlugin[]
   /** Whether that session has wake on: it starts a turn to report Spine messages that arrive while it's idle. */
   wake: boolean
   updatedAt: string | null
@@ -55,6 +59,14 @@ export type FocusUse = {
   name: string
 }
 
+/** One plugin as a session's settings name it under `enabledPlugins`. */
+export type FocusPlugin = {
+  /** `<plugin>@<marketplace>`, the key in `enabledPlugins`. */
+  id: string
+  /** Off for that session's project (its `.claude/settings.local.json` or `.claude/settings.json`), or off in the user settings. */
+  off?: 'here' | 'user'
+}
+
 /** One connected MCP server, and how many tools it gives the model. */
 export type FocusMcp = {
   name: string
@@ -65,9 +77,9 @@ export type FocusMcp = {
   key?: string
   /** Its config sets `env` or `headers`: moving it into a committed `.mcp.json` would share them. */
   secrets?: true
-  /** A claude.ai connector's name as /mcp lists it (`claude.ai Seer Helm`): what turns it off for one project. */
+  /** Its name as /mcp lists it (`claude.ai Seer Helm`, `plugin:posthog:posthog`, a config key): what turns it off for one project. Absent when the pane can't. */
   display?: string
-  /** Turned off for that session's project (`disabledMcpServers` in ~/.claude.json), so not connected there. */
+  /** Turned off for that session's project (`disabledMcpServers` in its entry of `.claude.json`), so not connected there. */
   off?: true
   /** How many times its tools were called in that session, when any were. */
   uses?: number
@@ -133,7 +145,9 @@ export type ScopeFilter = 'all' | 'here' | 'global'
 /** What the person has opened in the focus pane: one server or skill group, and either list in full. */
 export type FocusView = {
   /** The row whose tools or skills are listed under it. */
-  open: { kind: 'mcp' | 'skills'; name: string } | null
+  open: { kind: 'mcp' | 'skills' | 'plugin'; name: string } | null
+  /** The Plugins list drawn, after a press on its heading. */
+  plugins: boolean
   /** The server list drawn in full, after a press on its `+N more`. */
   allMcp: boolean
   /** The skill list drawn in full. */
@@ -147,7 +161,7 @@ export type FocusView = {
 }
 
 /** ~/.config/spine/mcp/<session>.json: a session's own MCP servers and skills, for whichever pane shows it. */
-export type McpCache = { at: number; servers: FocusMcp[]; skills?: FocusSkills | null; recent?: FocusUse[]; dirs?: string[] }
+export type McpCache = { at: number; servers: FocusMcp[]; skills?: FocusSkills | null; recent?: FocusUse[]; dirs?: string[]; configDir?: string | null; plugins?: FocusPlugin[] }
 
 /** ~/.config/spine/focus.json: one probe of the focused tab, shared by every session's pane. */
 export type FocusCache = {

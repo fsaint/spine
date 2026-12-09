@@ -2,7 +2,7 @@ import { expect, mock, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
-import { connectorName, disabledHere, inFilter, mcpLabel, withConnectorOff, withConnectors, mcpLines, mcpServers, mcpTools, moveCommands, moveTargets, openLines, scoped, serverScopes, skillGroups, skillLines, toolNames, useLine, usedLines } from './focus'
+import { claudeJsonPath, connectorName, disabledHere, offName, pluginStates, withPluginOff, inFilter, mcpLabel, withConnectorOff, withConnectors, mcpLines, mcpServers, mcpTools, moveCommands, moveTargets, openLines, scoped, serverScopes, skillGroups, skillLines, toolNames, useLine, usedLines } from './focus'
 
 const PANE = {
   plugin: 'spine',
@@ -19,7 +19,7 @@ const PANE = {
 } as const
 
 
-type World = { front: string; tty: string | null; termId?: string; idleNs?: number; ps: string; sessions: Record<string, string>; placed?: boolean; claudeJson?: unknown }
+type World = { front: string; tty: string | null; termId?: string; idleNs?: number; ps: string; sessions: Record<string, string>; placed?: boolean; claudeJson?: unknown; env?: Record<string, string> }
 
 const files: Record<string, string> = {}
 let probes = 0
@@ -64,7 +64,7 @@ function world(on: On, w: World) {
   for (const k of Object.keys(files)) delete files[k]
   requests.length = 0
   usage.length = 0
-  mock.env(on, { HOME: '/home/me' })
+  mock.env(on, { HOME: '/home/me', ...w.env })
   on('command.register', () => ({ value: { command: 'spine-focus' } }))
   on('ui.open', () => ({ value: { isPlaced: true } }))
   on('ui.panes', () => ({ value: [{ id: 'spine-focus', title: 'Spine focus', isShown: true, isFocused: false, isPlaced: w.placed ?? true }] }))
@@ -91,7 +91,7 @@ function world(on: On, w: World) {
   on('session.root', () => ({ value: '/work/app' }))
   on('fs.read', (_, e) => {
     if (e.path === '/work/app/.mcp.json') return { value: JSON.stringify({ mcpServers: { blender: {} } }) }
-    if (e.path === '/home/me/.claude.json') return { value: JSON.stringify(w.claudeJson ?? { mcpServers: { blender: {} }, projects: { '/other': { mcpServers: { 'plugin_spine_spine': {} } } } }) }
+    if (e.path === `${w.env?.CLAUDE_CONFIG_DIR ?? '/home/me'}/.claude.json`) return { value: JSON.stringify(w.claudeJson ?? { mcpServers: { blender: {} }, projects: { '/other': { mcpServers: { 'plugin_spine_spine': {} } } } }) }
     if (e.path === '/home/me/.config/spine/config.json') return { value: JSON.stringify({ url: 'https://spine.test', token: 't' }) }
     if (files[e.path]) return { value: files[e.path] }
     const m = /sessions\/(\d+)\.json$/.exec(e.path)
@@ -297,12 +297,12 @@ test("shows the focused session's MCP servers, published by that session", async
 
   // The session wrote its own list where any pane can read it.
   expect(JSON.parse(files['/home/me/.config/spine/mcp/agent-a.json'] ?? '{}').servers).toEqual([
-    { name: 'plugin_spine_spine', tools: 2, scope: 'plugin', list: ['spine_whoami', 'spine_inbox'] },
+    { name: 'plugin_spine_spine', tools: 2, scope: 'plugin', display: 'plugin:spine:spine', list: ['spine_whoami', 'spine_inbox'] },
     { name: 'claude_ai_Seer_Helm', tools: 1, scope: 'claude.ai', display: 'claude.ai Seer Helm', list: ['whoami'] },
     // In the project's .mcp.json: the project's own, though user settings name it too. Its key moves it.
-    { name: 'blender', tools: 1, scope: 'project', key: 'blender', list: ['render'] },
+    { name: 'blender', tools: 1, scope: 'project', key: 'blender', display: 'blender', list: ['render'] },
     // Only its sign-in tools: waiting on authentication.
-    { name: 'plugin_context7_context7', tools: 0, needsAuth: true, scope: 'plugin' },
+    { name: 'plugin_context7_context7', tools: 0, needsAuth: true, scope: 'plugin', display: 'plugin:context7:context7' },
   ])
   await clock.advance(500)
   const shown = await texts($, 40)
@@ -316,14 +316,15 @@ test("shows the focused session's MCP servers, published by that session", async
   const short = await texts($)
   expect(short).toContain('▸ blender  1  project\n▸ spine    2  plugin\n  +2 more')
   expect(short).toContain('Skills · 7\n▸ project  1\n▸ posthog  3  plugin\n  +2 more')
-  // The path still closes the pane.
-  expect(shown.split('\n').pop()).toBe('/x')
+  // The path and where that session's Claude Code keeps its config close the pane.
+  expect(shown.split('\n').slice(-2)).toEqual(['/x', 'CLAUDE_CONFIG_DIR unset · ~/.claude'])
+  expect(JSON.parse(files['/home/me/.config/spine/mcp/agent-a.json'] ?? '{}').configDir).toBeNull()
 
   // A press on a server lists its tools under it; a press on a skill source lists its skills and closes the server.
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   const drawn = async () => (await ui.findAll({})).filter(t => t.type === 'Text' || t.type === 'Button').map(t => t.text).join('\n')
   await ui.press({ key: 'mcp:plugin_spine_spine' })
-  expect(await drawn()).toContain('▾ spine    2  plugin\n  spine_whoami, spine_inbox\n  +2 more')
+  expect(await drawn()).toContain('▾ spine    2  plugin\n  off here\n  spine_whoami, spine_inbox\n  +2 more')
   await ui.press({ key: 'skills:posthog' })
   expect(await drawn()).toContain('▸ spine    2  plugin\n  +2 more')
   // A plugin's skills drop its prefix.
@@ -336,7 +337,7 @@ test("shows the focused session's MCP servers, published by that session", async
   expect(await drawn()).toContain('▸ blender    1  project\n▸ spine      2  plugin\n▸ Seer Helm  1  claude.ai\n▸ context7   –  plugin · sign in')
   // A server waiting on a sign-in has no tools to name.
   await ui.press({ key: 'mcp:plugin_context7_context7' })
-  expect(await drawn()).toContain('▾ context7   –  plugin · sign in\n  not listed by that session yet')
+  expect(await drawn()).toContain('▾ context7   –  plugin · sign in\n  off here\n  not listed by that session yet')
   // A press on a heading filters both lists: the project's own, then what follows the user everywhere.
   await ui.press({ key: 'filter:mcp' })
   // (A heading is a Button around its bold Text: the list here holds both.)
@@ -359,7 +360,7 @@ test('a session whose pane is not drawn still publishes its MCP servers', async 
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   await clock.advance(500)
   await clock.settle()
-  expect(JSON.parse(files['/home/me/.config/spine/mcp/agent-b.json'] ?? '{}').servers).toEqual([{ name: 'blender', tools: 1, scope: 'project', key: 'blender', list: ['render'] }])
+  expect(JSON.parse(files['/home/me/.config/spine/mcp/agent-b.json'] ?? '{}').servers).toEqual([{ name: 'blender', tools: 1, scope: 'project', key: 'blender', display: 'blender', list: ['render'] }])
 })
 
 test('MCP names and lines, on their own', () => {
@@ -468,7 +469,7 @@ test('counts the calls to each MCP server and the runs of each skill', async ($,
   await clock.settle()
 
   const cache = JSON.parse(files['/home/me/.config/spine/mcp/agent-a.json'] ?? '{}')
-  expect(cache.servers).toEqual([{ name: 'blender', tools: 1, scope: 'project', key: 'blender', uses: 2, used: { render: 2 }, list: ['render'] }, { name: 'plugin_spine_spine', tools: 1, scope: 'plugin', list: ['spine_whoami'] }])
+  expect(cache.servers).toEqual([{ name: 'blender', tools: 1, scope: 'project', key: 'blender', display: 'blender', uses: 2, used: { render: 2 }, list: ['render'] }, { name: 'plugin_spine_spine', tools: 1, scope: 'plugin', display: 'plugin:spine:spine', list: ['spine_whoami'] }])
   expect(cache.skills.used).toEqual([{ name: 'humanizer', count: 1 }])
   await clock.advance(500)
   const shown = await texts($, 40)
@@ -557,7 +558,7 @@ test('a move takes two presses, then runs the CLI and says so', async ($, on) =>
   const drawn = async () => (await ui.findAll({})).filter(t => t.type === 'Text' || t.type === 'Button').map(t => t.text).join('\n')
   // A project server can go to local or user.
   await ui.press({ key: 'mcp:blender' })
-  expect(await drawn()).toContain('▾ blender  1  project\n  move to local\n  move to user\n  remove\n  render')
+  expect(await drawn()).toContain('▾ blender  1  project\n  off here\n  move to local\n  move to user\n  remove\n  render')
   // The first press only arms it.
   await ui.press({ key: 'move:mcp:blender:user' })
   expect(await drawn()).toContain('  press again: move blender project → user')
@@ -708,4 +709,117 @@ test('off the terminal the pane shows its own session and leaves iTerm2 alone', 
   expect(probes).toBe(0)
   expect(files['/home/me/.config/spine/focus.json']).toBeUndefined()
   expect(usage.flatMap(u => u.buckets)).toEqual([])
+})
+
+test('any server turns off for one project, by the name /mcp lists it under', () => {
+  expect(offName({ name: 'claude_ai_Seer_Helm' })).toBe('claude.ai Seer Helm')
+  // A server from a config file: its key there, spelled as the file spells it.
+  expect(offName({ name: 'my_server', key: 'my server' })).toBe('my server')
+  // A plugin's: plugin:<plugin>:<server>. The installed plugins say where a name with a _ in it splits.
+  expect(offName({ name: 'plugin_posthog_posthog' })).toBe('plugin:posthog:posthog')
+  expect(offName({ name: 'plugin_helm_helm-root' }, ['helm'])).toBe('plugin:helm:helm-root')
+  expect(offName({ name: 'plugin_my_tools_api' }, ['my', 'my_tools'])).toBe('plugin:my_tools:api')
+  // Neither: a server the pane can't name, so can't turn off.
+  expect(offName({ name: 'spine' })).toBeUndefined()
+
+  const scopes = serverScopes(['/w'], [null], { mcpServers: { playwright: {}, gone: {} } }, null)
+  const off = ['playwright', 'plugin:posthog:posthog', 'plugin:uninstalled:x', 'notion']
+  expect(withConnectors(scoped([{ name: 'gone', tools: 2 }, { name: 'plugin_helm_helm-root', tools: 1 }], scopes), off, scopes, ['posthog', 'helm'])).toEqual([
+    { name: 'gone', tools: 2, scope: 'user', key: 'gone', display: 'gone' },
+    { name: 'plugin_helm_helm-root', tools: 1, scope: 'plugin', display: 'plugin:helm:helm-root' },
+    // Off, so not connected: a row each, for a user server and an installed plugin's. A name nothing sets up gets none.
+    { name: 'playwright', tools: 0, scope: 'user', key: 'playwright', display: 'playwright', off: true },
+    { name: 'plugin_posthog_posthog', tools: 0, scope: 'plugin', display: 'plugin:posthog:posthog', off: true },
+  ])
+  expect(claudeJsonPath('/home/me', null)).toBe('/home/me/.claude.json')
+  expect(claudeJsonPath('/home/me', '/cfg')).toBe('/cfg/.claude.json')
+})
+
+test('a global server goes off here, in the .claude.json of that session\'s CLAUDE_CONFIG_DIR', async ($, on) => {
+  const claudeJson = { mcpServers: { playwright: {}, higgsfield: {} }, projects: { '/work/app': { disabledMcpServers: ['higgsfield'] } } }
+  world(on, { front: 'iTerm2', tty: '/dev/ttys003', ps: '  202 claude\n', sessions: { '202': 'agent-a' }, claudeJson, env: { CLAUDE_CONFIG_DIR: '/cfg' } })
+  on('session.id', () => ({ value: 'agent-a' }))
+  on('tool.list', () => ({ value: [{ name: 'mcp__playwright__click', description: '', mcp: true }] }))
+  const clock = mock.clock(on)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await clock.advance(500); await clock.settle(); await clock.advance(500); await clock.settle()
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal', viewport: { columns: 160, rows: 40, isFullscreen: true } })
+  const drawn = async () => (await ui.findAll({})).filter(t => t.type === 'Text' || t.type === 'Button').map(t => t.text).join('\n')
+  expect(JSON.parse(files['/home/me/.config/spine/mcp/agent-a.json'] ?? '{}').configDir).toBe('/cfg')
+  expect((await drawn()).split('\n').pop()).toBe('CLAUDE_CONFIG_DIR /cfg')
+  // The user server already off here is listed, last; off, it has nothing to move.
+  expect(await drawn()).toContain('▸ playwright  1  user\n▸ higgsfield  –  user · off here')
+  await ui.press({ key: 'mcp:higgsfield' })
+  expect(await drawn()).toContain("▾ higgsfield  –  user · off here\n  on here\n  off for this project: new sessions here don't load it")
+  // Off here sits above the moves; one press writes that config directory's file.
+  await ui.press({ key: 'mcp:playwright' })
+  expect(await drawn()).toContain('▾ playwright  1  user\n  off here\n  move to local\n  move to project\n  remove everywhere\n  click')
+  // Removing a user server takes it from every project, and the second press says so.
+  await ui.press({ key: 'move:mcp:playwright:remove' })
+  expect(await drawn()).toContain('  press again: remove playwright from user (every project; off here drops it from this one only)')
+  expect(ran).toEqual([])
+  await ui.press({ key: 'toggle:playwright' })
+  await clock.settle()
+  expect(JSON.parse(files['/cfg/.claude.json.spine-tmp'] ?? '{}').projects['/work/app'].disabledMcpServers).toEqual(['higgsfield', 'playwright'])
+  expect(ran).toContainEqual({ argv: ['mv', '-f', '/cfg/.claude.json.spine-tmp', '/cfg/.claude.json'], cwd: undefined })
+  expect(await drawn()).toContain('  off here; new sessions in this project skip it (or /mcp now)')
+  await ui.unmount()
+})
+
+test('plugins off and on for one project, on their own', () => {
+  const user = { enabledPlugins: { 'posthog@posthog': true, 'spine@spine': true, 'old@x': false } }
+  // Local settings win over the project's committed ones, and those over the user's.
+  expect(pluginStates(user, [{ enabledPlugins: { 'spine@spine': false, 'team@x': true } }], [{ enabledPlugins: { 'posthog@posthog': false, 'spine@spine': true } }])).toEqual([
+    { id: 'old@x', off: 'user' },
+    { id: 'posthog@posthog', off: 'here' },
+    { id: 'spine@spine' },
+    { id: 'team@x' },
+  ])
+  expect(pluginStates(null, [null], [null])).toEqual([])
+  // Off: one key, the rest kept. On again: the key goes, and enabledPlugins with it when empty.
+  const local = { permissions: { allow: ['x'] } }
+  const off = withPluginOff(local, 'posthog@posthog', true, true)
+  expect(off).toEqual({ permissions: { allow: ['x'] }, enabledPlugins: { 'posthog@posthog': false } })
+  expect(withPluginOff(off, 'posthog@posthog', true, false)).toEqual(local)
+  // Off under it already (the user's or the project's settings): on here has to say so.
+  expect(withPluginOff(null, 'old@x', false, false)).toEqual({ enabledPlugins: { 'old@x': true } })
+  expect(withPluginOff({ enabledPlugins: { 'old@x': true, 'a@b': false } }, 'old@x', false, true)).toEqual({ enabledPlugins: { 'a@b': false } })
+})
+
+test('a whole plugin goes off here, in the project\'s local settings', async ($, on) => {
+  world(on, { front: 'iTerm2', tty: '/dev/ttys003', ps: '  202 claude\n', sessions: { '202': 'agent-a' } })
+  files['/home/me/.claude/settings.json'] = JSON.stringify({ enabledPlugins: { 'posthog@posthog': true, 'spine@spine': true } })
+  files['/work/app/.claude/settings.local.json'] = JSON.stringify({ permissions: { allow: ['Bash(ls:*)'] }, enabledPlugins: { 'spine@spine': false } })
+  on('fs.exists', (_, e) => ({ value: e.path in files }))
+  on('session.id', () => ({ value: 'agent-a' }))
+  on('tool.list', () => ({ value: [{ name: 'mcp__plugin_posthog_posthog__exec', description: '', mcp: true }] }))
+  const clock = mock.clock(on)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await clock.advance(500); await clock.settle(); await clock.advance(500); await clock.settle()
+  expect(JSON.parse(files['/home/me/.config/spine/mcp/agent-a.json'] ?? '{}').plugins).toEqual([{ id: 'posthog@posthog' }, { id: 'spine@spine', off: 'here' }])
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal', viewport: { columns: 160, rows: 40, isFullscreen: true } })
+  const drawn = async () => (await ui.findAll({})).filter(t => t.type === 'Text' || t.type === 'Button').map(t => t.text).join('\n')
+  // Closed until its heading is pressed.
+  expect(await drawn()).toContain('▸ Plugins · 2 (1 off here)')
+  expect(await drawn()).not.toContain('▸ posthog\n')
+  await ui.press({ key: 'plugins' })
+  expect(await drawn()).toContain('▾ Plugins · 2 (1 off here)\n▸ posthog\n▸ spine  off here')
+  // A row opens to one button; a press writes the local settings, the rest of the file kept.
+  await ui.press({ key: 'plugin:posthog@posthog' })
+  expect(await drawn()).toContain('▾ posthog\n  off here\n  posthog@posthog · its hooks, skills, commands and servers')
+  await ui.press({ key: 'toggle:plugin:posthog@posthog' })
+  await clock.settle()
+  expect(JSON.parse(files['/work/app/.claude/settings.local.json.spine-tmp'] ?? '{}')).toEqual({ permissions: { allow: ['Bash(ls:*)'] }, enabledPlugins: { 'spine@spine': false, 'posthog@posthog': false } })
+  expect(ran).toContainEqual({ argv: ['mv', '-f', '/work/app/.claude/settings.local.json.spine-tmp', '/work/app/.claude/settings.local.json'], cwd: undefined })
+  expect(await drawn()).toContain('  off here; new sessions in this project skip it (or /reload-plugins now)')
+  // On again: the key is taken out, since the user settings already have it on.
+  await ui.press({ key: 'plugin:spine@spine' })
+  expect(await drawn()).toContain("▾ spine  off here\n  on here\n  spine@spine · off for this project: new sessions here don't load it")
+  await ui.press({ key: 'toggle:plugin:spine@spine' })
+  await clock.settle()
+  expect(JSON.parse(files['/work/app/.claude/settings.local.json.spine-tmp'] ?? '{}')).toEqual({ permissions: { allow: ['Bash(ls:*)'] } })
+  expect(await drawn()).toContain('  on here; new sessions in this project load it (or /reload-plugins now)')
+  await ui.unmount()
 })
