@@ -4,6 +4,7 @@ import type { EngineInterface as $, Register } from 'claude-code'
 import type { Focus, FocusAgent, FocusArtifact, FocusCache, FocusMcp, FocusPlugin, FocusSkillGroup, FocusWait, FocusSkills, FocusUse, FocusView, McpCache, Scope, ScopeFilter, SnapshotCache, Uses } from '../types'
 import { bannerLines, bannerName } from './banner'
 import { registerSortTabs } from './sorttabs'
+import { applyProjectColor, registerTabColor } from './tabcolor'
 import { sessionOnTty } from './tty'
 import { JUMP_EMPTY, JUMP_SHAPE, jumpLines, jumpTo, jumpToAgent, refreshJump, registerJump, toggleJump } from './jump'
 import { declareTerminal, registerTerminal } from './terminal'
@@ -942,6 +943,7 @@ async function poll($: $) {
 
 export const register: Register = on => {
   registerTerminal(on)
+  registerTabColor(on)
   registerWake(on)
   registerSortTabs(on)
   registerJump(on)
@@ -955,6 +957,7 @@ export const register: Register = on => {
     await $.command.register({ name: 'spine-jump', description: 'List the Claude sessions in iTerm2 tabs and jump to one', argumentHint: '[number or name]' }).catch(() => undefined)
     void $.ui.open({ id: PANE, title: 'Spine focus' })
     $.clock.every(POLL_MS, () => void poll($))
+    if (e.surface === 'terminal') void applyProjectColor($)
     return next(e)
   })
 

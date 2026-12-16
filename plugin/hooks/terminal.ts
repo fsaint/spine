@@ -19,7 +19,7 @@ const MAX = 4000
 const terminal = atom({ plugin: 'spine', key: 'terminal' } as const, null as Terminal | null, { shape: 'terminal-1' })
 
 /** The tty of the claude process this module runs in: the nearest ancestor that has one. */
-const OWN_TTY = `p=$PPID
+export const OWN_TTY = `p=$PPID
 while [ "\${p:-0}" -gt 1 ]; do
   t=$(ps -o tty= -p "$p" | tr -d ' ')
   case "$t" in ttys*) echo "$t"; exit 0;; esac

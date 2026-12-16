@@ -156,6 +156,8 @@ Above the artifacts, **Just used** lists the last five things the session used, 
 
 A `/rename` is pushed to Spine at once (`PATCH /agents/self`) instead of waiting for the next prompt. `snapshot.json` is patched as well, so every pane shows the new name straight away.
 
+A `/color <name>` also tints the iTerm2 tab of every Claude session in the same Spine project (`plugin/hooks/tabcolor.ts`). After the built-in command runs, the module looks up the session's project in `snapshot.json`, finds the other sessions of that project on their ttys (`ps` plus the pid files in `~/.config/spine/sessions/`), and writes iTerm2's tab-color escape (`OSC 6;1;bg;<channel>;brightness;<0-255>`, one per channel) to each tty. The color is kept per project in the plugin's store, so a session started in that project later tints its own tab at session start (it waits up to 15 s for Spine to list it). `/color default` resets the tabs and forgets the color. Only the tabs change: the other sessions keep their own `/color`. A session Spine hasn't listed yet tints only its own tab; unknown names and sessions without a tty are left alone, and other terminals ignore the escape.
+
 `/spine-objective <text>` sets what a tab is for, so several tabs in one project can be told apart. The pane shows it in bold under the name, on up to two lines. `/spine-objective` with no text clears it. It is kept on the agent in Spine (`objective`, at most 200 characters) and survives a resume. Only you set it: the agent's own `spine_set_task` sets the separate `Task:` line.
 
 `/spine-jump` lists the Claude sessions running in iTerm2 tabs and brings one to the front (`plugin/hooks/jump.ts`).
