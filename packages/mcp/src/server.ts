@@ -7,7 +7,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { readFileSync, statSync } from 'node:fs';
 import { basename, extname, resolve } from 'node:path';
 import { z } from 'zod';
-import { REQUEST_STATUSES, SpineClient, SpineError, resolveSessionId } from '@spine/shared';
+import { REQUEST_STATUSES, TASK_STATUSES, SpineClient, SpineError, resolveSessionId } from '@spine/shared';
 
 const MIME: Record<string, string> = {
   '.html': 'text/html', '.htm': 'text/html', '.md': 'text/markdown', '.txt': 'text/plain', '.json': 'application/json',
@@ -28,6 +28,30 @@ function client(): SpineClient {
   }
   return new SpineClient({ sessionId });
 }
+
+/** Upload a local file as an artifact, with its MIME type from the extension. */
+function uploadFile(c: SpineClient, path: string, opts: { name?: string; mime?: string; request_id?: string } = {}) {
+  const abs = resolve(path);
+  const size = statSync(abs).size;
+  if (size > MAX_ARTIFACT_BYTES) throw new Error(`file is ${size} bytes; limit is ${MAX_ARTIFACT_BYTES}`);
+  return c.putArtifact({
+    name: opts.name ?? basename(abs),
+    mime: opts.mime ?? MIME[extname(abs).toLowerCase()] ?? 'application/octet-stream',
+    content: readFileSync(abs).toString('base64'),
+    encoding: 'base64',
+    request_id: opts.request_id,
+  });
+}
+
+/** Upload the spec and plan files given, as the artifact ids a task create or update takes. */
+async function uploadDocs(c: SpineClient, paths: { spec_path?: string; plan_path?: string }) {
+  const ids: { spec_artifact_id?: string; plan_artifact_id?: string } = {};
+  if (paths.spec_path) ids.spec_artifact_id = (await uploadFile(c, paths.spec_path, { mime: 'text/markdown; charset=utf-8' })).artifact.id;
+  if (paths.plan_path) ids.plan_artifact_id = (await uploadFile(c, paths.plan_path, { mime: 'text/markdown; charset=utf-8' })).artifact.id;
+  return ids;
+}
+
+const boardUrl = (c: SpineClient, projectKey: string) => `${c.url}/hud/board?project=${encodeURIComponent(projectKey)}`;
 
 type ToolResult = { content: { type: 'text'; text: string }[]; isError?: boolean };
 
@@ -186,6 +210,57 @@ server.tool(
 );
 
 server.tool(
+  'spine_task_create',
+  'Create your Kanban card before starting a new piece of work (a feature, a fix, anything with a spec or plan). ' +
+    'Check spine_tasks first and reuse an existing card. Attach the spec and plan markdown files by path. ' +
+    'A card is bookkeeping, never permission. Returns the card and the board URL.',
+  {
+    title: z.string().describe('Short name of the work'),
+    summary: z.string().describe('A few lines: what it is and why, for Felipe scanning the board'),
+    status: z.enum(['todo', 'in_progress']).optional().describe('Default todo; in_progress if you are starting now'),
+    spec_path: z.string().optional().describe('Local markdown file with the spec, e.g. docs/superpowers/specs/....md'),
+    plan_path: z.string().optional().describe('Local markdown file with the development plan'),
+  },
+  ({ title, summary, status, spec_path, plan_path }) =>
+    run(async (c) => {
+      const { task } = await c.createTask({ title, summary, status, ...(await uploadDocs(c, { spec_path, plan_path })) });
+      return { task, board_url: boardUrl(c, task.project_key) };
+    }),
+);
+
+server.tool(
+  'spine_task_update',
+  'Update one of your project\'s task cards. Move it: in_progress when implementation starts (that makes it yours), ' +
+    'done when merged or finished, cancelled if dropped. Set deployed: true only after the deploy actually ran and was verified. ' +
+    'Pass spec_path / plan_path again after editing those files so the card shows the new version.',
+  {
+    id: z.string(),
+    status: z.enum(TASK_STATUSES).optional(),
+    title: z.string().optional(),
+    summary: z.string().optional(),
+    spec_path: z.string().optional(),
+    plan_path: z.string().optional(),
+    deployed: z.boolean().optional(),
+  },
+  ({ id, spec_path, plan_path, ...patch }) =>
+    run(async (c) => (await c.updateTask(id, { ...patch, ...(await uploadDocs(c, { spec_path, plan_path })) })).task),
+);
+
+server.tool(
+  'spine_tasks',
+  'List task cards. Defaults to this project\'s cards that are not cancelled; check it before creating a card.',
+  {
+    status: z.enum([...TASK_STATUSES, 'all']).optional(),
+    all_projects: z.boolean().optional(),
+  },
+  ({ status, all_projects }) =>
+    run(async (c) => {
+      const project = all_projects ? undefined : (await c.me()).agent.project_key;
+      return (await c.listTasks({ status, project })).tasks;
+    }),
+);
+
+server.tool(
   'spine_put_artifact',
   'Store an artifact in Spine: either a local file (path) or inline HTML/text (name + content). Returns its id and URL.',
   {
@@ -197,18 +272,7 @@ server.tool(
   },
   ({ path, name, content, mime, request_id }) =>
     run(async (c) => {
-      if (path) {
-        const abs = resolve(path);
-        const size = statSync(abs).size;
-        if (size > MAX_ARTIFACT_BYTES) throw new Error(`file is ${size} bytes; limit is ${MAX_ARTIFACT_BYTES}`);
-        return c.putArtifact({
-          name: name ?? basename(abs),
-          mime: mime ?? MIME[extname(abs).toLowerCase()] ?? 'application/octet-stream',
-          content: readFileSync(abs).toString('base64'),
-          encoding: 'base64',
-          request_id,
-        });
-      }
+      if (path) return uploadFile(c, path, { name, mime, request_id });
       if (content === undefined || !name) throw new Error('pass either path, or name + content');
       return c.putArtifact({ name, content, mime: mime ?? 'text/html', request_id });
     }),

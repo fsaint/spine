@@ -4114,6 +4114,24 @@ var CreateTodoSchema = external_exports.object({
   steps: external_exports.array(external_exports.string().trim().min(1)).min(1).max(30)
 });
 var PatchTodoSchema = external_exports.object({ status: external_exports.enum(TODO_STATUSES) });
+var TASK_STATUSES = ["todo", "in_progress", "done", "cancelled"];
+var taskTitle = external_exports.string().trim().min(1).max(200);
+var taskSummary = external_exports.string().trim().min(1).max(2e3);
+var CreateTaskSchema = external_exports.object({
+  title: taskTitle,
+  summary: taskSummary,
+  status: external_exports.enum(TASK_STATUSES).optional(),
+  spec_artifact_id: external_exports.string().nullish(),
+  plan_artifact_id: external_exports.string().nullish()
+});
+var PatchTaskSchema = external_exports.object({
+  title: taskTitle.optional(),
+  summary: taskSummary.optional(),
+  status: external_exports.enum(TASK_STATUSES).optional(),
+  spec_artifact_id: external_exports.string().nullish(),
+  plan_artifact_id: external_exports.string().nullish(),
+  deployed: external_exports.boolean().optional()
+});
 var CreateArtifactJsonSchema = external_exports.object({
   name: external_exports.string().min(1),
   mime: external_exports.string().default("text/html"),
@@ -4258,6 +4276,20 @@ var SpineClient = class {
   }
   setTodoStatus(id, status) {
     return this.call("PATCH", `/todos/${encodeURIComponent(id)}`, { status });
+  }
+  createTask(body) {
+    return this.call("POST", "/tasks", body);
+  }
+  listTasks(opts = {}) {
+    const q = new URLSearchParams(Object.entries(opts).filter(([, v]) => v));
+    const qs = q.toString();
+    return this.call("GET", `/tasks${qs ? `?${qs}` : ""}`);
+  }
+  getTask(id) {
+    return this.call("GET", `/tasks/${encodeURIComponent(id)}`);
+  }
+  updateTask(id, patch) {
+    return this.call("PATCH", `/tasks/${encodeURIComponent(id)}`, patch);
   }
   /** Fetching the inbox marks what it returns as read; `peek` doesn't. */
   inbox(since, opts = {}) {

@@ -21625,6 +21625,24 @@ var CreateTodoSchema = external_exports.object({
   steps: external_exports.array(external_exports.string().trim().min(1)).min(1).max(30)
 });
 var PatchTodoSchema = external_exports.object({ status: external_exports.enum(TODO_STATUSES) });
+var TASK_STATUSES = ["todo", "in_progress", "done", "cancelled"];
+var taskTitle = external_exports.string().trim().min(1).max(200);
+var taskSummary = external_exports.string().trim().min(1).max(2e3);
+var CreateTaskSchema = external_exports.object({
+  title: taskTitle,
+  summary: taskSummary,
+  status: external_exports.enum(TASK_STATUSES).optional(),
+  spec_artifact_id: external_exports.string().nullish(),
+  plan_artifact_id: external_exports.string().nullish()
+});
+var PatchTaskSchema = external_exports.object({
+  title: taskTitle.optional(),
+  summary: taskSummary.optional(),
+  status: external_exports.enum(TASK_STATUSES).optional(),
+  spec_artifact_id: external_exports.string().nullish(),
+  plan_artifact_id: external_exports.string().nullish(),
+  deployed: external_exports.boolean().optional()
+});
 var CreateArtifactJsonSchema = external_exports.object({
   name: external_exports.string().min(1),
   mime: external_exports.string().default("text/html"),
@@ -21770,6 +21788,20 @@ var SpineClient = class {
   setTodoStatus(id, status) {
     return this.call("PATCH", `/todos/${encodeURIComponent(id)}`, { status });
   }
+  createTask(body) {
+    return this.call("POST", "/tasks", body);
+  }
+  listTasks(opts = {}) {
+    const q = new URLSearchParams(Object.entries(opts).filter(([, v]) => v));
+    const qs = q.toString();
+    return this.call("GET", `/tasks${qs ? `?${qs}` : ""}`);
+  }
+  getTask(id) {
+    return this.call("GET", `/tasks/${encodeURIComponent(id)}`);
+  }
+  updateTask(id, patch) {
+    return this.call("PATCH", `/tasks/${encodeURIComponent(id)}`, patch);
+  }
   /** Fetching the inbox marks what it returns as read; `peek` doesn't. */
   inbox(since, opts = {}) {
     const q = new URLSearchParams();
@@ -21863,6 +21895,25 @@ function client() {
   }
   return new SpineClient({ sessionId });
 }
+function uploadFile(c, path, opts = {}) {
+  const abs = resolve(path);
+  const size = statSync(abs).size;
+  if (size > MAX_ARTIFACT_BYTES) throw new Error(`file is ${size} bytes; limit is ${MAX_ARTIFACT_BYTES}`);
+  return c.putArtifact({
+    name: opts.name ?? basename(abs),
+    mime: opts.mime ?? MIME[extname(abs).toLowerCase()] ?? "application/octet-stream",
+    content: readFileSync3(abs).toString("base64"),
+    encoding: "base64",
+    request_id: opts.request_id
+  });
+}
+async function uploadDocs(c, paths) {
+  const ids = {};
+  if (paths.spec_path) ids.spec_artifact_id = (await uploadFile(c, paths.spec_path, { mime: "text/markdown; charset=utf-8" })).artifact.id;
+  if (paths.plan_path) ids.plan_artifact_id = (await uploadFile(c, paths.plan_path, { mime: "text/markdown; charset=utf-8" })).artifact.id;
+  return ids;
+}
+var boardUrl = (c, projectKey) => `${c.url}/hud/board?project=${encodeURIComponent(projectKey)}`;
 async function run(fn) {
   try {
     const out = await fn(client());
@@ -21997,6 +22048,47 @@ server.tool(
   ({ request_id, body, artifact_ids }) => run(async (c) => (await c.respond(request_id, body, artifact_ids ?? [])).response)
 );
 server.tool(
+  "spine_task_create",
+  "Create your Kanban card before starting a new piece of work (a feature, a fix, anything with a spec or plan). Check spine_tasks first and reuse an existing card. Attach the spec and plan markdown files by path. A card is bookkeeping, never permission. Returns the card and the board URL.",
+  {
+    title: external_exports.string().describe("Short name of the work"),
+    summary: external_exports.string().describe("A few lines: what it is and why, for Felipe scanning the board"),
+    status: external_exports.enum(["todo", "in_progress"]).optional().describe("Default todo; in_progress if you are starting now"),
+    spec_path: external_exports.string().optional().describe("Local markdown file with the spec, e.g. docs/superpowers/specs/....md"),
+    plan_path: external_exports.string().optional().describe("Local markdown file with the development plan")
+  },
+  ({ title, summary, status, spec_path, plan_path }) => run(async (c) => {
+    const { task } = await c.createTask({ title, summary, status, ...await uploadDocs(c, { spec_path, plan_path }) });
+    return { task, board_url: boardUrl(c, task.project_key) };
+  })
+);
+server.tool(
+  "spine_task_update",
+  "Update one of your project's task cards. Move it: in_progress when implementation starts (that makes it yours), done when merged or finished, cancelled if dropped. Set deployed: true only after the deploy actually ran and was verified. Pass spec_path / plan_path again after editing those files so the card shows the new version.",
+  {
+    id: external_exports.string(),
+    status: external_exports.enum(TASK_STATUSES).optional(),
+    title: external_exports.string().optional(),
+    summary: external_exports.string().optional(),
+    spec_path: external_exports.string().optional(),
+    plan_path: external_exports.string().optional(),
+    deployed: external_exports.boolean().optional()
+  },
+  ({ id, spec_path, plan_path, ...patch }) => run(async (c) => (await c.updateTask(id, { ...patch, ...await uploadDocs(c, { spec_path, plan_path }) })).task)
+);
+server.tool(
+  "spine_tasks",
+  "List task cards. Defaults to this project's cards that are not cancelled; check it before creating a card.",
+  {
+    status: external_exports.enum([...TASK_STATUSES, "all"]).optional(),
+    all_projects: external_exports.boolean().optional()
+  },
+  ({ status, all_projects }) => run(async (c) => {
+    const project = all_projects ? void 0 : (await c.me()).agent.project_key;
+    return (await c.listTasks({ status, project })).tasks;
+  })
+);
+server.tool(
   "spine_put_artifact",
   "Store an artifact in Spine: either a local file (path) or inline HTML/text (name + content). Returns its id and URL.",
   {
@@ -22007,18 +22099,7 @@ server.tool(
     request_id: external_exports.string().optional().describe("Link the artifact to a request")
   },
   ({ path, name, content, mime, request_id }) => run(async (c) => {
-    if (path) {
-      const abs = resolve(path);
-      const size = statSync(abs).size;
-      if (size > MAX_ARTIFACT_BYTES) throw new Error(`file is ${size} bytes; limit is ${MAX_ARTIFACT_BYTES}`);
-      return c.putArtifact({
-        name: name ?? basename(abs),
-        mime: mime ?? MIME[extname(abs).toLowerCase()] ?? "application/octet-stream",
-        content: readFileSync3(abs).toString("base64"),
-        encoding: "base64",
-        request_id
-      });
-    }
+    if (path) return uploadFile(c, path, { name, mime, request_id });
     if (content === void 0 || !name) throw new Error("pass either path, or name + content");
     return c.putArtifact({ name, content, mime: mime ?? "text/html", request_id });
   })
