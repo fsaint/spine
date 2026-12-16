@@ -1,3 +1,5 @@
+import { COLOR_JS } from './colors.js';
+
 // Read-only, full-screen HUD for a wall display. Same data as the dashboard
 // (/api/snapshot + /events), no controls. Client JS avoids backslashes and ${}
 // so it can live inside this template literal unescaped.
@@ -130,6 +132,7 @@ export const HUD_CSS = /* css */ `
   .a.paused { opacity: 0.4; }
   .dot.stale { background: var(--red); box-shadow: 0 0 10px var(--red); }
   .a .n { color: #fff; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .a.tinted { padding-left: 8px; }
   .a .n small { color: var(--dim); font-size: 10px; margin-left: 6px; }
   .a .s { color: var(--dim); font-size: 10px; }
   .a .task { grid-column: 2 / -1; color: var(--dim); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -301,6 +304,10 @@ function loc(a) {
     : '<span class="loc">' + label + '</span>';
 }
 let state = null;
+${COLOR_JS}
+// Colored projects (/color in Claude Code) are the important ones: first in every list, at the top of the sky.
+const colorFirst = (pid) => (projColor(pid) ? 0 : 1);
+const stripe = (pid) => (projColor(pid) ? ' style="border-left-color:' + projColor(pid) + '; box-shadow: inset 3px 0 0 ' + projColor(pid) + '"' : '');
 let positions = new Map();
 
 $('host').textContent = location.host.toUpperCase();
@@ -399,6 +406,7 @@ function drawGraph() {
     const fromA = state.agents.find((a) => a.id === r.from_agent);
     for (const pid of [r.to_project, fromA && fromA.project_id]) if (pid && !ids.includes(pid)) ids.push(pid);
   }
+  ids.sort((x, y) => colorFirst(x) - colorFirst(y));
   const shownIds = ids.slice(0, 14);
   const n = shownIds.length, R = n <= 1 ? 0 : n <= 4 ? 170 : 200;
   positions = new Map();
@@ -433,10 +441,12 @@ function drawGraph() {
     const paused = isPaused(pid);
     const waiting = !paused && agents.some((a) => a.status === 'waiting'), stale = agents.some(isStale);
     const hot = stale ? RED : AMBER;
-    const col = paused ? '#5d7f95' : waiting ? hot : agents.length ? '#00f0ff' : '#5d7f95';
+    const tint = projColor(pid);
+    const col = paused ? '#5d7f95' : waiting ? hot : tint || (agents.length ? '#00f0ff' : '#5d7f95');
     s += '<g transform="translate(' + p.x + ' ' + p.y + ')">';
     if (waiting) s += '<circle r="16" fill="none" stroke="' + hot + '"><animate attributeName="r" values="16;34" dur="1.6s" repeatCount="indefinite"/><animate attributeName="opacity" values="0.9;0" dur="1.6s" repeatCount="indefinite"/></circle>';
     s += '<circle r="30" fill="none" stroke="' + col + '" stroke-opacity="0.25" stroke-dasharray="2 4"/>';
+    if (tint && !paused) s += '<circle r="22" fill="none" stroke="' + tint + '" stroke-width="2" stroke-opacity="0.85" filter="url(#glow)"/>';
     s += '<rect x="-9" y="-9" width="18" height="18" transform="rotate(45)" fill="rgba(0,10,20,0.9)" stroke="' + col + '" stroke-width="1.5" filter="url(#glow)"/>';
     s += '<text y="3.5" text-anchor="middle" font-size="9" font-weight="600" fill="' + col + '">' + agents.length + '</text>';
     if (agents.length) {
@@ -473,7 +483,7 @@ function drawGraph() {
       s += '</g>';
     }
     const below = p.y >= C - 1, lx = 0, ly = below ? 50 : -42;
-    s += '<text x="' + lx + '" y="' + ly + '" text-anchor="middle" font-size="11" font-weight="600" fill="' + (paused ? '#5d7f95' : '#d8f6ff') + '">' + esc(projectName(pid).slice(0, 26)) + (paused ? ' · PAUSED' : '') + '</text>';
+    s += '<text x="' + lx + '" y="' + ly + '" text-anchor="middle" font-size="11" font-weight="600" fill="' + (paused ? '#5d7f95' : tint || '#d8f6ff') + '">' + esc(projectName(pid).slice(0, 26)) + (paused ? ' · PAUSED' : '') + '</text>';
     s += '</g>';
   }
   if (!positions.size) s += '<text x="300" y="380" text-anchor="middle" font-size="11" fill="#5d7f95" letter-spacing="3">NO LIVE AGENTS</text>';
@@ -534,7 +544,8 @@ addEventListener('resize', () => state && render());
 // ---------- panels ----------
 function render() {
   const live = state.agents.filter((a) => a.status !== 'offline');
-  const waiting = live.filter((a) => a.status === 'waiting' && !isPaused(a.project_id)).sort((a, b) => (a.waiting_since || '').localeCompare(b.waiting_since || ''));
+  const waiting = live.filter((a) => a.status === 'waiting' && !isPaused(a.project_id))
+    .sort((a, b) => (colorFirst(a.project_id) - colorFirst(b.project_id)) || (a.waiting_since || '').localeCompare(b.waiting_since || ''));
   const open = state.requests.filter((r) => OPEN.includes(r.status));
   const dayAgo = Date.now() - 86400000;
   const done24 = state.requests.filter((r) => r.status === 'done' && new Date(r.updated_at).getTime() > dayAgo);
@@ -563,17 +574,17 @@ function render() {
   const stale = waiting.filter(isStale).length;
   $('wait-tag').textContent = waiting.length ? waiting.length + ' BLOCKED' + (stale ? ' · ' + stale + ' STALE' : '') : 'ALL CLEAR';
   roll('wait-list', waiting.length ? waiting.map((a) =>
-    '<div class="w' + (isStale(a) ? ' stale' : '') + '"><span class="n">' + esc(a.session_name || a.id.slice(0, 8)) + loc(a) + '</span><span class="t" data-since="' + esc(a.waiting_since) + '">' + (a.waiting_since ? digits(elapsed(a.waiting_since)) : '') + '</span>' +
+    '<div class="w' + (isStale(a) ? ' stale' : '') + '"' + (projColor(a.project_id) ? ' style="border-left-color:' + projColor(a.project_id) + '"' : '') + '><span class="n">' + esc(a.session_name || a.id.slice(0, 8)) + loc(a) + '</span><span class="t" data-since="' + esc(a.waiting_since) + '">' + (a.waiting_since ? digits(elapsed(a.waiting_since)) : '') + '</span>' +
     '<span class="x">OVER 2H OF WORK TIME · CLOSE IT OR WORK IT</span>' +
     '<span class="r">' + esc(a.project_name) + ' · ' + esc(a.waiting_reason || 'awaiting input') + '</span></div>').join('')
     : '<div class="empty">NO AGENT IS BLOCKED ON YOU</div>');
 
   const order = { waiting: 0, delegating: 1, online: 1, idle: 2, offline: 3 };
   const rank = (a) => isPaused(a.project_id) ? 4 : order[a.status];
-  const roster = live.slice().sort((a, b) => (rank(a) - rank(b)) || a.project_name.localeCompare(b.project_name));
+  const roster = live.slice().sort((a, b) => (colorFirst(a.project_id) - colorFirst(b.project_id)) || (rank(a) - rank(b)) || a.project_name.localeCompare(b.project_name));
   $('roster-tag').textContent = roster.length + ' SESSIONS' + (state.hidden ? ' · ' + state.hidden + ' HEADLESS HIDDEN' : '');
   roll('roster-list', roster.length ? roster.map((a) =>
-    '<div class="a' + (isPaused(a.project_id) ? ' paused' : '') + '"><span class="dot ' + (isPaused(a.project_id) ? 'paused' : a.status) + (isStale(a) ? ' stale' : '') + '"></span><span class="n">' + esc(a.session_name || a.id.slice(0, 8)) + loc(a) + '<small>' + esc(a.host) + '</small></span><span class="s">' + ago(a.last_seen) + '</span>' +
+    '<div class="a' + (isPaused(a.project_id) ? ' paused' : '') + (projColor(a.project_id) ? ' tinted' : '') + '"' + stripe(a.project_id) + '><span class="dot ' + (isPaused(a.project_id) ? 'paused' : a.status) + (isStale(a) ? ' stale' : '') + '"></span><span class="n">' + esc(a.session_name || a.id.slice(0, 8)) + loc(a) + '<small>' + esc(a.host) + '</small></span><span class="s">' + ago(a.last_seen) + '</span>' +
     '<span class="task">' + esc(a.status === 'delegating' ? a.waiting_reason : a.current_task || a.last_progress || a.project_key) + '</span></div>').join('')
     : '<div class="empty">NO LIVE SESSIONS</div>');
 
@@ -600,7 +611,7 @@ const TYPES = {
   'progress': ['PROGRESS', 'c', '#00f0ff'], 'request.created': ['REQUEST', 'a', '#ffb000'], 'request.updated': ['STATUS', 'm', '#ff2bd6'],
   'request.released': ['RELEASED', 'r', '#ff3b5c'], 'response.created': ['RESPONSE', 'm', '#ff2bd6'], 'artifact.created': ['ARTIFACT', 'g', '#39ff88'],
   'project.created': ['PROJECT', 'c', '#00f0ff'], 'message.read': ['READ', 'g', '#39ff88'], 'agent.renamed': ['RENAME', 'c', '#00f0ff'],
-  'project.paused': ['PAUSED', 'd', '#5d7f95'], 'project.resumed': ['RESUMED', 'c', '#00f0ff'],
+  'project.paused': ['PAUSED', 'd', '#5d7f95'], 'project.resumed': ['RESUMED', 'c', '#00f0ff'], 'project.colored': ['COLOR', 'm', '#ff2bd6'],
   'todo.created': ['TODO', 'm', '#ff2bd6'], 'todo.updated': ['TODO', 'g', '#39ff88'], 'agent.moved': ['TERMINAL', 'd', '#5d7f95'],
 };
 function describe(ev) {
@@ -622,6 +633,7 @@ function describe(ev) {
     case 'artifact.created': return who + ' stored ' + (p.name || '');
     case 'project.created': return p.key || '';
     case 'project.paused': return projectName(ev.project_id) + (who ? ' by ' + who : '');
+    case 'project.colored': return projectName(ev.project_id) + ' · ' + (p.color || 'no color') + (who ? ' by ' + who : '');
     case 'project.resumed': return projectName(ev.project_id) + (who ? ' · ' + who + ' is active' : '');
     case 'todo.created': return who + ' asks you: ' + (p.title || '');
     case 'todo.updated': return (p.by === 'human' ? 'you' : who) + ' ' + (p.status === 'done' ? 'completed' : p.status === 'open' ? 'reopened' : p.status) + ' a TODO';

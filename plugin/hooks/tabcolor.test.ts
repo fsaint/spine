@@ -2,12 +2,14 @@ import { expect, mock, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
-import { tabColorEscape } from './tabcolor'
+import { resetPainted, tabColorEscape } from './tabcolor'
 
 /** Every tty written to, with the escape. */
 const writes: { seq: string; tty: string }[] = []
 /** The plugin's store. */
 const stored: Record<string, unknown> = {}
+/** PATCHes sent to Spine. */
+const patches: { session: unknown; body: unknown }[] = []
 
 type World = {
   /** This session's tty, or null outside a terminal. */
@@ -20,11 +22,25 @@ type World = {
   sessions?: Record<string, string>
   /** What the store holds already. */
   store?: Record<string, unknown>
+  /** The project color Spine answers for this session; undefined: Spine does not know it. */
+  spineColor?: string | null
 }
 
 function world(on: On, w: World) {
   writes.length = 0
+  patches.length = 0
+  resetPainted()
   mock.env(on, { HOME: '/home/me' })
+  on('http.fetch', (_, e) => {
+    if (e.init?.method === 'PATCH') {
+      patches.push({ session: e.init.headers?.['x-spine-session'], body: JSON.parse(e.init.body ?? '{}') })
+      return { value: { status: 200, ok: true, headers: {}, text: '{}' } }
+    }
+    if (e.url.endsWith('/agents/self') && w.spineColor !== undefined) {
+      return { value: { status: 200, ok: true, headers: {}, text: JSON.stringify({ agent: { id: 'me' }, project: { id: 'p1', color: w.spineColor } }) } }
+    }
+    return { value: { status: 404, ok: false, headers: {}, text: '{}' } }
+  })
   for (const k of Object.keys(stored)) delete stored[k]
   Object.assign(stored, w.store ?? {})
   on('store.get', (_, e) => ({ value: stored[e.key] }))
@@ -44,6 +60,7 @@ function world(on: On, w: World) {
   on('session.id', () => ({ value: 'me' }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('fs.read', (_, e) => {
+    if (e.path === '/home/me/.config/spine/config.json') return { value: JSON.stringify({ url: 'https://spine.test', token: 't' }) }
     if (e.path === '/home/me/.config/spine/snapshot.json' && w.projects) return { value: JSON.stringify({ at: 0, agents: [], artifacts: [], projects: w.projects, extra: {} }) }
     const m = /sessions\/(\d+)\.json$/.exec(e.path)
     if (m && w.sessions?.[m[1]!]) return { value: JSON.stringify({ session_id: w.sessions[m[1]!] }) }
@@ -121,6 +138,64 @@ test('a new session in the project takes its color', async ($: Engine, on) => {
 test('a new session in a project with no color writes nothing', async ($: Engine, on) => {
   world(on, { tty: 'ttys009', projects: PROJECTS })
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await settle()
+  expect(writes).toEqual([])
+})
+
+test('/color tells Spine the color as this session, default too', async ($: Engine, on) => {
+  world(on, { tty: 'ttys001', psAll: PS, sessions: SESSIONS, projects: PROJECTS })
+  await $.command.run(run('Pink'))
+  await settle()
+  expect(patches).toEqual([{ session: 'me', body: { color: 'pink' } }])
+  await $.command.run(run('default'))
+  await settle()
+  expect(patches[1]).toEqual({ session: 'me', body: { color: 'default' } })
+})
+
+test('/color tells Spine even before the snapshot lists the session', async ($: Engine, on) => {
+  world(on, { tty: 'ttys001', psAll: PS, sessions: SESSIONS, projects: {} })
+  await $.command.run(run('red'))
+  await settle()
+  expect(patches).toEqual([{ session: 'me', body: { color: 'red' } }])
+})
+
+test('a tab on Linux (pts) takes the project color Spine has, and keeps it', async ($: Engine, on) => {
+  const clock = mock.clock(on)
+  world(on, { tty: 'pts/3', spineColor: 'green' })
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await clock.advance(10_000)
+  await clock.settle()
+  await settle()
+  expect(writes).toEqual([{ seq: tabColorEscape('green')!, tty: 'pts/3' }])
+  expect(stored['tab-color:p1']).toBe('green')
+  // Unchanged on Spine: nothing more is written.
+  await clock.advance(10_000)
+  await clock.settle()
+  await settle()
+  expect(writes).toHaveLength(1)
+})
+
+test('a tab follows the project color being cleared, and one never colored is left alone', async ($: Engine, on) => {
+  const clock = mock.clock(on)
+  world(on, { tty: 'ttys009', projects: PROJECTS, store: { 'tab-color:p1': 'cyan' }, spineColor: null })
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await settle()
+  await clock.advance(10_000)
+  await clock.settle()
+  await settle()
+  expect(writes).toEqual([
+    { seq: tabColorEscape('cyan')!, tty: 'ttys009' },
+    { seq: tabColorEscape('default')!, tty: 'ttys009' },
+  ])
+  expect(stored['tab-color:p1']).toBeUndefined()
+})
+
+test('a session with no color anywhere writes nothing', async ($: Engine, on) => {
+  const clock = mock.clock(on)
+  world(on, { tty: 'ttys009', spineColor: null })
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await clock.advance(10_000)
+  await clock.settle()
   await settle()
   expect(writes).toEqual([])
 })

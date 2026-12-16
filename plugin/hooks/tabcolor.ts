@@ -2,7 +2,6 @@ import type { EngineInterface as $, On } from 'claude-code'
 
 import type { SnapshotCache } from '../types'
 import { claudePids } from './jump'
-import { OWN_TTY } from './terminal'
 
 // /color also tints the iTerm2 tabs of every Claude session in the same Spine
 // project, with iTerm2's proprietary escape (OSC 6) written to each one's tty.
@@ -10,6 +9,41 @@ import { OWN_TTY } from './terminal'
 // caches; the ttys from ps and the session files the SessionStart hook writes.
 // The color is kept per project in the plugin's store, and a session started
 // in that project later tints its own tab with it.
+//
+// Spine keeps the project's color too, so the dashboards show it: /color sends it
+// with PATCH /agents/self, and every session follows the project's color on the
+// server, so a tab on another host (a Linux box over ssh from iTerm2) or one that
+// missed the /color comes to match. On Linux the tty is pts/N: iTerm2 still reads
+// the escape when it comes back over ssh.
+
+/** This session's tty: the first of its ancestors with one; ttys003 on macOS, pts/3 on Linux. */
+export const TAB_TTY = `p=$PPID
+while [ "\${p:-0}" -gt 1 ]; do
+  t=$(ps -o tty= -p "$p" | tr -d ' ')
+  case "$t" in ttys*|pts/*) echo "$t"; exit 0;; esac
+  p=$(ps -o ppid= -p "$p" | tr -d ' ')
+done
+exit 1`
+
+/** Calls Spine as this session (x-spine-session); the parsed body, or null on any failure. */
+async function spineCall($: $, method: 'GET' | 'PATCH', path: string, body?: unknown): Promise<unknown> {
+  try {
+    const home = await $.env.get('HOME')
+    const c = home ? await readJson<{ url?: unknown; token?: unknown }>($, `${home}/.config/spine/config.json`) : null
+    if (!c || typeof c.url !== 'string' || typeof c.token !== 'string') return null
+    const r = await $.http.fetch(c.url.replace(/\/+$/, '') + path, {
+      method,
+      headers: { authorization: `Bearer ${c.token}`, 'x-spine-session': await $.session.id(), 'content-type': 'application/json' },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    })
+    return r.ok ? (JSON.parse(r.text) as unknown) : null
+  } catch {
+    return null
+  }
+}
+
+/** What this session last painted on its own tab; undefined before it painted anything. */
+let painted: string | undefined
 
 /** Claude Code's /color names, as RGB for the tab. */
 export const TAB_RGB: Readonly<Record<string, readonly [number, number, number]>> = {
@@ -56,7 +90,7 @@ async function readJson<T>($: $, path: string): Promise<T | null> {
 
 /** Writes the escape to each tty in one sh; what it wrote to. */
 async function paint($: $, seq: string, ttys: readonly string[]): Promise<string[]> {
-  const to = [...new Set(ttys)].filter(t => /^ttys\d+$/.test(t))
+  const to = [...new Set(ttys)].filter(t => /^(ttys\d+|pts\/\d+)$/.test(t))
   if (!to.length) return []
   // The escape goes as printf's argument through %s, so nothing in it is read as a format.
   const ok = await out($, ['sh', '-c', 's=$1; shift; for t; do printf "%s" "$s" > "/dev/$t" 2>/dev/null; done; exit 0', 'sh', seq, ...to])
@@ -73,18 +107,21 @@ const keyOf = (project: string) => `tab-color:${project}`
 export async function setTabColor($: $, arg: string): Promise<string[]> {
   const seq = tabColorEscape(arg)
   if (!seq) return []
+  const name = arg.trim().toLowerCase()
+  painted = name
+  // Spine finds the project itself, so this goes even when the snapshot has not listed the session yet.
+  void spineCall($, 'PATCH', '/agents/self', { color: name })
   try {
     const home = await $.env.get('HOME')
     const self = await $.session.id()
-    const own = (await out($, ['sh', '-c', OWN_TTY]))?.trim() ?? ''
+    const own = (await out($, ['sh', '-c', TAB_TTY]))?.trim() ?? ''
     const snap = home ? await readJson<SnapshotCache>($, `${home}/.config/spine/snapshot.json`) : null
     const project = projectOf(snap, self)
     const ttys = own ? [own] : []
     if (home && project) {
-      const name = arg.trim().toLowerCase()
       if (name === 'default') await $.store.delete(keyOf(project)).catch(() => undefined)
       else await $.store.set(keyOf(project), name).catch(() => undefined)
-      const pids = claudePids((await out($, ['ps', '-ax', '-o', 'tty=,pid=,comm='])) ?? '')
+      const pids = claudePids((await out($, ['ps', '-A', '-o', 'tty=,pid=,comm='])) ?? '')
       for (const [tty, list] of pids) {
         if (tty === own) continue
         for (const pid of list) {
@@ -115,8 +152,10 @@ export async function applyProjectColor($: $, tries = 4, gapMs = 5000): Promise<
       const name = await $.store.get(keyOf(project))
       const seq = typeof name === 'string' ? tabColorEscape(name) : null
       if (!seq) return null
-      const own = (await out($, ['sh', '-c', OWN_TTY]))?.trim() ?? ''
-      return (await paint($, seq, [own])).length ? (name as string) : null
+      const own = (await out($, ['sh', '-c', TAB_TTY]))?.trim() ?? ''
+      if (!(await paint($, seq, [own])).length) return null
+      painted ??= name as string
+      return name as string
     }
     return null
   } catch {
@@ -124,8 +163,36 @@ export async function applyProjectColor($: $, tries = 4, gapMs = 5000): Promise<
   }
 }
 
+/**
+ * Brings this tab to the project's color on Spine, when that differs from what it
+ * last painted. A tab that never painted and whose project has no color is left
+ * alone. Keeps the plugin's store in step. What it painted, or null.
+ */
+export async function followProjectColor($: $): Promise<string | null> {
+  try {
+    const r = (await spineCall($, 'GET', '/agents/self')) as { project?: { id?: unknown; color?: unknown } } | null
+    const project = r?.project
+    if (!project || typeof project.id !== 'string') return null
+    const want = typeof project.color === 'string' && TAB_RGB[project.color] ? project.color : 'default'
+    if (want === (painted ?? 'default')) return null
+    const own = (await out($, ['sh', '-c', TAB_TTY]))?.trim() ?? ''
+    if (!(await paint($, tabColorEscape(want)!, [own])).length) return null
+    painted = want
+    if (want === 'default') await $.store.delete(keyOf(project.id)).catch(() => undefined)
+    else await $.store.set(keyOf(project.id), want).catch(() => undefined)
+    return want
+  } catch {
+    return null
+  }
+}
+
+/** For tests: forget what this session painted. */
+export function resetPainted(): void {
+  painted = undefined
+}
+
 export function registerTabColor(on: On): void {
-  // The built-in /color runs first and answers as always; the tabs follow.
+  // The built-in /color runs first and answers as always; the tabs and Spine follow.
   on('command.run', { command: 'color' }, async ($, e, next) => {
     const done = await next(e)
     void setTabColor($, e.args)

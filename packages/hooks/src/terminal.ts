@@ -11,6 +11,7 @@ const APPS: Record<string, string> = {
   Apple_Terminal: 'Terminal',
   WarpTerminal: 'Warp',
   'iTerm.app': 'iTerm2',
+  iTerm2: 'iTerm2',
   vscode: 'VS Code',
   ghostty: 'Ghostty',
   WezTerm: 'WezTerm',
@@ -87,9 +88,54 @@ function appleTerminalTab(claudePid: number | null): string | null {
   return m ? `tab ${m[3]}` : null;
 }
 
+/** tmux's session and window, from the tmux the session runs under. */
+function tmuxTab(env: NodeJS.ProcessEnv): string | null {
+  if (!env.TMUX) return null;
+  const out = run('tmux', ['display-message', '-p', '#S\t#I'], 500);
+  const m = out && /^(.{1,30})\t(\d+)$/.exec(out);
+  return m ? `${m[1]} · window ${m[2]}` : null;
+}
+
+/** Terminals that say who they are in their own variable, not in TERM_PROGRAM (mostly on Linux). */
+function appFromEnv(env: NodeJS.ProcessEnv): string | null {
+  if (env.KITTY_WINDOW_ID) return 'kitty';
+  if (env.ALACRITTY_WINDOW_ID || env.ALACRITTY_SOCKET) return 'Alacritty';
+  if (env.KONSOLE_VERSION) return 'Konsole';
+  if (env.WEZTERM_PANE) return 'WezTerm';
+  if (env.TILIX_ID) return 'Tilix';
+  if (env.TERMINATOR_UUID) return 'Terminator';
+  if (env.GNOME_TERMINAL_SCREEN) return 'GNOME Terminal';
+  if (env.VTE_VERSION) return 'VTE terminal';
+  if (env.WT_SESSION) return 'Windows Terminal';
+  if (env.TERMINAL_EMULATOR === 'JetBrains-JediTerm') return 'JetBrains';
+  return null;
+}
+
+/**
+ * A session reached over ssh. iTerm2 sets LC_TERMINAL, and ssh sends LC_* by default, so the
+ * Mac's terminal is still known; its tab too if the Mac sends LC_ITERM_SESSION_ID (see
+ * docs/OPERATIONS.md). Otherwise it says ssh and where the connection came from.
+ */
+function sshTerminal(env: NodeJS.ProcessEnv): Terminal | null {
+  if (!env.SSH_CONNECTION && !env.SSH_TTY && !env.SSH_CLIENT) return null;
+  const via = env.LC_TERMINAL ? (APPS[env.LC_TERMINAL] ?? env.LC_TERMINAL).slice(0, 34) : null;
+  if (via) {
+    const tab = via === 'iTerm2' ? itermTab(env.LC_ITERM_SESSION_ID ?? env.ITERM_SESSION_ID) : null;
+    return { app: `${via} · ssh`, tab, url: null };
+  }
+  const from = (env.SSH_CONNECTION ?? env.SSH_CLIENT ?? '').split(' ')[0];
+  return { app: 'ssh', tab: from && /^[\w.:%-]{1,50}$/.test(from) ? `from ${from}` : null, url: null };
+}
+
 export function detectTerminal(claudePid: number | null, env: NodeJS.ProcessEnv = process.env): Terminal | null {
   const program = env.TERM_PROGRAM;
-  if (!program) return null;
+  if (!program || program === 'tmux') {
+    // tmux sets TERM_PROGRAM=tmux over whatever it runs in; ssh forwards no TERM_PROGRAM at all.
+    const outer = sshTerminal(env) ?? (appFromEnv(env) ? { app: appFromEnv(env)!, tab: null, url: null } : null);
+    if (program !== 'tmux') return outer;
+    const tab = tmuxTab(env);
+    return { app: outer ? `tmux · ${outer.app}`.slice(0, 40) : 'tmux', tab: tab ?? outer?.tab ?? null, url: null };
+  }
   const app = APPS[program] ?? program.slice(0, 40);
   switch (program) {
     case 'WarpTerminal': {

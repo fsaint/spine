@@ -518,6 +518,29 @@ describe('pause', () => {
   });
 });
 
+describe('color', () => {
+  it('a /color from any session colors the project; default clears it; only a change is logged', async () => {
+    const a = await agent('s-a');
+    const b = await agent('s-b');
+    const color = () => store.listProjects().find((p) => p.key === 'github.com/fsaint/spine')!.color;
+    expect(color()).toBeNull();
+
+    await a.patchSelf({ color: 'red' });
+    expect(color()).toBe('red');
+    await b.patchSelf({ color: 'red' });
+    await b.patchSelf({ color: 'blue' });
+    expect(color()).toBe('blue');
+    expect(store.snapshot().projects.find((p) => p.key === 'github.com/fsaint/spine')!.color).toBe('blue');
+
+    await a.patchSelf({ color: 'default' });
+    expect(color()).toBeNull();
+    const logged = store.db.prepare(`SELECT payload FROM events WHERE type = 'project.colored'`).all() as { payload: string }[];
+    expect(logged.map((r) => JSON.parse(r.payload).color)).toEqual(['red', 'blue', null]);
+
+    await expect(a.patchSelf({ color: 'chartreuse' })).rejects.toMatchObject({ status: 400 });
+  });
+});
+
 describe('stale sweep', () => {
   it('marks agents offline after the stale window', async () => {
     await agent('s-a');

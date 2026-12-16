@@ -1,3 +1,5 @@
+import { COLOR_JS } from './colors.js';
+
 export const DASHBOARD_HTML = /* html */ `<!doctype html>
 <html lang="en">
 <head>
@@ -31,6 +33,7 @@ export const DASHBOARD_HTML = /* html */ `<!doctype html>
   .row:first-of-type { border-top: 0; }
   .name { font-weight: 600; }
   .muted { color: var(--muted); }
+  .swatch { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; vertical-align: baseline; }
   .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
   .pill { display: inline-block; padding: 0 7px; border-radius: 999px; font-size: 11px; font-weight: 600; border: 1px solid currentColor; }
   .s-online { color: var(--ok); } .s-waiting { color: var(--wait); } .s-delegating { color: var(--accent); } .s-idle, .s-offline { color: var(--idle); }
@@ -99,6 +102,11 @@ const ago = (iso) => {
   return Math.floor(s / 86400) + 'd';
 };
 let state = null;
+${COLOR_JS}
+// Colored projects (/color in Claude Code) are the important ones: they come first.
+const colorFirst = (pid) => (projColor(pid) ? 0 : 1);
+const stripe = (pid) => (projColor(pid) ? ' style="border-left: 4px solid ' + projColor(pid) + '; padding-left: 8px"' : '');
+const swatch = (pid) => (projColor(pid) ? '<span class="swatch" style="background:' + projColor(pid) + '"></span>' : '');
 let reqFilter = 'open';
 let msgFilter = 'all';
 const OPEN = ['proposed', 'accepted', 'in_progress'];
@@ -143,9 +151,9 @@ function render() {
   // A paused project doesn't wait on anyone until it's active again.
   const paused = new Set(state.projects.filter((p) => p.paused_at).map((p) => p.id));
   const waiting = state.agents.filter((a) => a.status === 'waiting' && !paused.has(a.project_id))
-    .sort((a, b) => (a.waiting_since || '').localeCompare(b.waiting_since || ''));
+    .sort((a, b) => (colorFirst(a.project_id) - colorFirst(b.project_id)) || (a.waiting_since || '').localeCompare(b.waiting_since || ''));
   $('waiting-list').innerHTML = waiting.length ? waiting.map((a) =>
-    '<div class="row"><span class="name">' + esc(a.project_name) + '</span>' +
+    '<div class="row"' + stripe(a.project_id) + '><span class="name">' + swatch(a.project_id) + esc(a.project_name) + '</span>' +
     '<span class="muted">' + esc(a.session_name || a.id.slice(0, 8)) + (a.branch ? ' · ' + esc(a.branch) : '') + '</span>' +
     '<span>' + esc(a.waiting_reason) + '</span><span class="muted">' + ago(a.waiting_since) + '</span></div>').join('')
     : '<div class="empty">No agent is waiting on you.</div>';
@@ -155,9 +163,9 @@ function render() {
     if (!byProject.has(a.project_id)) byProject.set(a.project_id, []);
     byProject.get(a.project_id).push(a);
   }
-  $('projects').innerHTML = byProject.size ? [...byProject.entries()].map(([pid, agents]) => {
+  $('projects').innerHTML = byProject.size ? [...byProject.entries()].sort((x, y) => colorFirst(x[0]) - colorFirst(y[0])).map(([pid, agents]) => {
     const p = state.projects.find((x) => x.id === pid) || { display_name: pid, key: '' };
-    return '<div class="project' + (p.paused_at ? ' paused' : '') + '"><h3>' + esc(p.display_name) + ' <span class="mono muted">' + esc(p.key) + '</span>' +
+    return '<div class="project' + (p.paused_at ? ' paused' : '') + '"' + stripe(pid) + '><h3>' + swatch(pid) + esc(p.display_name) + ' <span class="mono muted">' + esc(p.key) + '</span>' +
       (p.paused_at ? ' <span class="pill" style="color:var(--idle)" title="Paused ' + ago(p.paused_at) + ' ago; any activity resumes it">paused</span>' : '') + '</h3>' +
       agents.map((a) => '<div class="row"><span class="pill s-' + a.status + '">' + a.status + '</span>' +
         '<span class="name">' + esc(a.session_name || a.id.slice(0, 8)) + '</span>' +
@@ -257,7 +265,7 @@ function connect() {
   es.onmessage = scheduleRefresh;
   for (const t of ['project.created', 'agent.registered', 'agent.updated', 'agent.ended', 'progress', 'request.created',
     'request.updated', 'request.released', 'response.created', 'artifact.created', 'message.read', 'agent.renamed',
-    'project.paused', 'project.resumed']) es.addEventListener(t, scheduleRefresh);
+    'project.paused', 'project.resumed', 'project.colored']) es.addEventListener(t, scheduleRefresh);
 }
 refresh().then(connect);
 setInterval(() => state && render(), 30000);

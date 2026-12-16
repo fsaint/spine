@@ -40,7 +40,8 @@ function world(on: On, cwd = '/work/app', env: Record<string, string> = {}) {
     throw new Error('ENOENT')
   })
   on('http.fetch', (_, e) => {
-    fetched.push({ url: e.url, session: e.init?.headers?.['x-spine-session'] })
+    // The tab color check (tabcolor.ts) asks for the project every 10 s; not wake's.
+    if (!e.url.endsWith('/agents/self')) fetched.push({ url: e.url, session: e.init?.headers?.['x-spine-session'] })
     const body = e.url.includes('/inbox') ? inbox : null
     return { value: { status: body ? 200 : 404, ok: !!body, headers: {}, text: JSON.stringify(body) } }
   })

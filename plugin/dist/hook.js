@@ -4083,7 +4083,9 @@ var PatchSelfSchema = external_exports.object({
   session_name: external_exports.string().trim().min(1).max(120).optional(),
   /** What Felipe set this session to work on; empty or null clears it. */
   objective: external_exports.string().trim().max(200).nullish(),
-  terminal: TerminalSchema.optional()
+  terminal: TerminalSchema.optional(),
+  /** Claude Code's /color, for the whole project; `default` clears it. */
+  color: external_exports.enum(["red", "blue", "green", "yellow", "purple", "orange", "pink", "cyan", "default"]).optional()
 });
 var ProgressSchema = external_exports.object({ message: external_exports.string().min(1) });
 var UsageBucketSchema = external_exports.object({
@@ -4524,6 +4526,7 @@ var APPS = {
   Apple_Terminal: "Terminal",
   WarpTerminal: "Warp",
   "iTerm.app": "iTerm2",
+  iTerm2: "iTerm2",
   vscode: "VS Code",
   ghostty: "Ghostty",
   WezTerm: "WezTerm",
@@ -4599,9 +4602,43 @@ function appleTerminalTab(claudePid) {
   const m = out && /^(\d+)\|(\d+)\|(\d+)$/.exec(out);
   return m ? `tab ${m[3]}` : null;
 }
+function tmuxTab(env) {
+  if (!env.TMUX) return null;
+  const out = run("tmux", ["display-message", "-p", "#S	#I"], 500);
+  const m = out && /^(.{1,30})\t(\d+)$/.exec(out);
+  return m ? `${m[1]} \xB7 window ${m[2]}` : null;
+}
+function appFromEnv(env) {
+  if (env.KITTY_WINDOW_ID) return "kitty";
+  if (env.ALACRITTY_WINDOW_ID || env.ALACRITTY_SOCKET) return "Alacritty";
+  if (env.KONSOLE_VERSION) return "Konsole";
+  if (env.WEZTERM_PANE) return "WezTerm";
+  if (env.TILIX_ID) return "Tilix";
+  if (env.TERMINATOR_UUID) return "Terminator";
+  if (env.GNOME_TERMINAL_SCREEN) return "GNOME Terminal";
+  if (env.VTE_VERSION) return "VTE terminal";
+  if (env.WT_SESSION) return "Windows Terminal";
+  if (env.TERMINAL_EMULATOR === "JetBrains-JediTerm") return "JetBrains";
+  return null;
+}
+function sshTerminal(env) {
+  if (!env.SSH_CONNECTION && !env.SSH_TTY && !env.SSH_CLIENT) return null;
+  const via = env.LC_TERMINAL ? (APPS[env.LC_TERMINAL] ?? env.LC_TERMINAL).slice(0, 34) : null;
+  if (via) {
+    const tab = via === "iTerm2" ? itermTab(env.LC_ITERM_SESSION_ID ?? env.ITERM_SESSION_ID) : null;
+    return { app: `${via} \xB7 ssh`, tab, url: null };
+  }
+  const from = (env.SSH_CONNECTION ?? env.SSH_CLIENT ?? "").split(" ")[0];
+  return { app: "ssh", tab: from && /^[\w.:%-]{1,50}$/.test(from) ? `from ${from}` : null, url: null };
+}
 function detectTerminal(claudePid, env = process.env) {
   const program = env.TERM_PROGRAM;
-  if (!program) return null;
+  if (!program || program === "tmux") {
+    const outer = sshTerminal(env) ?? (appFromEnv(env) ? { app: appFromEnv(env), tab: null, url: null } : null);
+    if (program !== "tmux") return outer;
+    const tab = tmuxTab(env);
+    return { app: outer ? `tmux \xB7 ${outer.app}`.slice(0, 40) : "tmux", tab: tab ?? outer?.tab ?? null, url: null };
+  }
   const app = APPS[program] ?? program.slice(0, 40);
   switch (program) {
     case "WarpTerminal": {

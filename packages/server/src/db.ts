@@ -144,6 +144,11 @@ const MIGRATIONS: string[] = [
   -- What Felipe set this session to work on (/spine-objective), shown under its name.
   ALTER TABLE agents ADD COLUMN objective TEXT;
   `,
+  `
+  -- Claude Code's /color for the project: it tints the project's iTerm2 tabs, and the
+  -- dashboards show it and list the project first. NULL when none (/color default).
+  ALTER TABLE projects ADD COLUMN color TEXT;
+  `,
 ];
 
 export function openDb(path: string): DB {

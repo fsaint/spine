@@ -45,6 +45,8 @@ export const PatchSelfSchema = z.object({
   /** What Felipe set this session to work on; empty or null clears it. */
   objective: z.string().trim().max(200).nullish(),
   terminal: TerminalSchema.optional(),
+  /** Claude Code's /color, for the whole project; `default` clears it. */
+  color: z.enum(['red', 'blue', 'green', 'yellow', 'purple', 'orange', 'pink', 'cyan', 'default']).optional(),
 });
 
 export const ProgressSchema = z.object({ message: z.string().min(1) });
@@ -110,6 +112,8 @@ export interface Project {
   created_at: string;
   /** Set by /spine:pause; the next activity in the project clears it. */
   paused_at: string | null;
+  /** Claude Code's /color name, set from any session in the project; null when none. */
+  color: string | null;
 }
 
 export interface Agent {

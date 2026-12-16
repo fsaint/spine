@@ -4,7 +4,7 @@ import type { EngineInterface as $, Register } from 'claude-code'
 import type { Focus, FocusAgent, FocusArtifact, FocusCache, FocusMcp, FocusPlugin, FocusSkillGroup, FocusWait, FocusSkills, FocusUse, FocusView, McpCache, Scope, ScopeFilter, SnapshotCache, Uses } from '../types'
 import { bannerLines, bannerName } from './banner'
 import { registerSortTabs } from './sorttabs'
-import { applyProjectColor, registerTabColor } from './tabcolor'
+import { applyProjectColor, followProjectColor, registerTabColor } from './tabcolor'
 import { sessionOnTty } from './tty'
 import { JUMP_EMPTY, JUMP_SHAPE, jumpLines, jumpTo, jumpToAgent, refreshJump, registerJump, toggleJump } from './jump'
 import { declareTerminal, registerTerminal } from './terminal'
@@ -32,6 +32,8 @@ const POLL_MS = 500
 const PROBE_MS = 400
 /** The snapshot is refreshed at most this often... */
 const SNAP_MS = 4000
+/** How often a terminal session checks its project's color on Spine. */
+const COLOR_MS = 10_000
 /** ...or after this long when it lacks the focused agent. */
 const MISS_MS = 1000
 /** A session publishes its MCP servers this often; servers connect over the first seconds of a session. */
@@ -957,7 +959,11 @@ export const register: Register = on => {
     await $.command.register({ name: 'spine-jump', description: 'List the Claude sessions in iTerm2 tabs and jump to one', argumentHint: '[number or name]' }).catch(() => undefined)
     void $.ui.open({ id: PANE, title: 'Spine focus' })
     $.clock.every(POLL_MS, () => void poll($))
-    if (e.surface === 'terminal') void applyProjectColor($)
+    if (e.surface === 'terminal') {
+      // The local color first, at once; then the project's color on Spine, which /color in any session sets.
+      void applyProjectColor($)
+      $.clock.every(COLOR_MS, () => void followProjectColor($))
+    }
     return next(e)
   })
 

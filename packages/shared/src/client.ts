@@ -97,6 +97,7 @@ export class SpineClient {
     session_name?: string;
     objective?: string | null;
     terminal?: Terminal;
+    color?: string;
   }) {
     return this.call<{ agent: AgentView }>('PATCH', '/agents/self', body);
   }

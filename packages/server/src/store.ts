@@ -99,7 +99,7 @@ export class Store {
       }
       return existing;
     }
-    const p: Project = { id: shortId('prj'), key, git_remote, display_name: projectDisplayName(key), created_at: now(), paused_at: null };
+    const p: Project = { id: shortId('prj'), key, git_remote, display_name: projectDisplayName(key), created_at: now(), paused_at: null, color: null };
     this.db
       .prepare('INSERT INTO projects (id, key, git_remote, display_name, created_at) VALUES (?, ?, ?, ?, ?)')
       .run(p.id, p.key, p.git_remote, p.display_name, p.created_at);
@@ -200,6 +200,7 @@ export class Store {
       session_name?: string;
       objective?: string | null;
       terminal?: Terminal;
+      color?: string;
     },
   ): AgentView {
     const a = this.requireAgent(agentId);
@@ -214,6 +215,11 @@ export class Store {
       }
       if (patch.objective !== undefined) {
         this.db.prepare('UPDATE agents SET objective = ? WHERE id = ?').run(patch.objective || null, agentId);
+      }
+      if (patch.color !== undefined) {
+        const color = patch.color === 'default' ? null : patch.color;
+        const info = this.db.prepare('UPDATE projects SET color = ? WHERE id = ? AND color IS NOT ?').run(color, a.project_id, color);
+        if (info.changes) this.emit('project.colored', a.project_id, agentId, { color });
       }
       const term = patch.terminal;
       if (term && (term.app !== a.terminal_app || (term.tab ?? null) !== a.terminal_tab || (term.url ?? null) !== a.terminal_url)) {
@@ -256,7 +262,7 @@ export class Store {
       // waiting: null means a prompt, a granted permission, or subagents done; a task change or
       // new subagents mean work. Setting waiting (turn end, notification) and renames don't count.
       if (patch.waiting === null || patch.current_task !== undefined || patch.delegating) this.resume(a.project_id, agentId);
-      const { session_name: _name, terminal: _term, ...rest } = patch;
+      const { session_name: _name, terminal: _term, color: _color, ...rest } = patch;
       if (Object.keys(rest).length) this.emit('agent.updated', a.project_id, agentId, rest as Record<string, unknown>);
     })();
     return this.agentView(agentId)!;

@@ -21594,7 +21594,9 @@ var PatchSelfSchema = external_exports.object({
   session_name: external_exports.string().trim().min(1).max(120).optional(),
   /** What Felipe set this session to work on; empty or null clears it. */
   objective: external_exports.string().trim().max(200).nullish(),
-  terminal: TerminalSchema.optional()
+  terminal: TerminalSchema.optional(),
+  /** Claude Code's /color, for the whole project; `default` clears it. */
+  color: external_exports.enum(["red", "blue", "green", "yellow", "purple", "orange", "pink", "cyan", "default"]).optional()
 });
 var ProgressSchema2 = external_exports.object({ message: external_exports.string().min(1) });
 var UsageBucketSchema = external_exports.object({
