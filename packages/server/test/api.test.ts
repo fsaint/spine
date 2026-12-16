@@ -733,7 +733,12 @@ describe('tasks', () => {
     const res = await app.request('/hud/board', { headers: { authorization: `Bearer ${TOKEN}`, accept: 'text/html' } });
     expect(res.status).toBe(200);
     const html = await res.text();
-    expect(html).toContain('DOMPurify.sanitize');
     expect(html).toContain("fetch('/tasks");
+    // markdown is rendered by our own escaping renderer; no third-party script on a page that holds the token
+    expect(html).toContain('function renderMarkdown');
+    expect(html).not.toMatch(/<script[^>]+src=/);
+    const csp = res.headers.get('content-security-policy') ?? '';
+    expect(csp).toContain("connect-src 'self'");
+    expect(csp).toContain("script-src 'unsafe-inline'");
   });
 });

@@ -1,10 +1,24 @@
 import { TAB_HEX } from './colors.js';
 import { HUD_CSS } from './hud.js';
+import { renderMarkdown } from './markdown.js';
 
 // The task board: every project's cards in To do / In progress / Done. Agents move
 // cards; Felipe only ticks deployed. Moves animate (FLIP) so a change of column is
-// never missed. Client JS avoids backslashes and ${} so it can live inside this
+// never missed. No third-party script: the page holds the token, so markdown goes
+// through our own escaping renderer and a CSP keeps it that way. Client JS avoids backslashes and ${} so it can live inside this
 // template literal unescaped.
+/** Only its own inline script, fonts from Google, data only from Spine. */
+export const BOARD_CSP = [
+  "default-src 'none'",
+  "script-src 'unsafe-inline'",
+  "style-src 'unsafe-inline' https://fonts.googleapis.com",
+  'font-src https://fonts.gstatic.com',
+  "connect-src 'self'",
+  "img-src 'self' data:",
+  "base-uri 'none'",
+  "form-action 'none'",
+].join('; ');
+
 export const BOARD_HTML = /* html */ `<!doctype html>
 <html lang="en">
 <head>
@@ -15,8 +29,6 @@ export const BOARD_HTML = /* html */ `<!doctype html>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@500;700;900&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
-<script src="https://cdn.jsdelivr.net/npm/marked@12/marked.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/dompurify@3/dist/purify.min.js"></script>
 <style>
 ${HUD_CSS}
   .tq { display: grid; gap: 12px; padding: 12px 16px 24px; min-height: 100vh; grid-template-columns: minmax(0, 1fr); align-content: start; }
@@ -110,6 +122,7 @@ ${HUD_CSS}
 <div class="toast" id="toast"></div>
 <script>
 const TAB_HEX = ${JSON.stringify(TAB_HEX)};
+${renderMarkdown.toString()}
 const COLS = ['todo', 'in_progress', 'done'];
 const DONE_SHOWN = 20;
 const $ = (id) => document.getElementById(id);
@@ -262,8 +275,7 @@ async function openDoc(id, label) {
     const res = await fetch('/artifacts/' + encodeURIComponent(id) + '/raw', { credentials: 'same-origin' });
     if (!res.ok) throw new Error('HTTP ' + res.status);
     const text = await res.text();
-    if (window.marked && window.DOMPurify) $('doc-md').innerHTML = DOMPurify.sanitize(marked.parse(text));
-    else $('doc-md').innerHTML = '<pre>' + esc(text) + '</pre>';
+    $('doc-md').innerHTML = renderMarkdown(text); // escapes everything; no raw HTML gets through
   } catch (err) {
     $('doc-md').innerHTML = '<div class="empty">COULD NOT LOAD: ' + esc(err.message) + '</div>';
   }
@@ -291,12 +303,17 @@ document.addEventListener('change', (e) => {
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeDoc(); });
 
 let pending = null;
+let seq = 0;
 async function refresh() {
+  const n = ++seq; // a slower, older response must not overwrite a newer one
   try {
     const res = await fetch('/tasks', { credentials: 'same-origin' });
+    if (n !== seq) return;
     if (res.status === 401) { location.href = '/hud/board'; return; }
     if (!res.ok) throw new Error(String(res.status));
-    tasks = (await res.json()).tasks;
+    const body = await res.json();
+    if (n !== seq) return;
+    tasks = body.tasks;
     render();
   } catch (_) { setLink(false, 'FETCH ERR'); }
 }
