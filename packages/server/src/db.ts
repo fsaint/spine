@@ -149,6 +149,28 @@ const MIGRATIONS: string[] = [
   -- dashboards show it and list the project first. NULL when none (/color default).
   ALTER TABLE projects ADD COLUMN color TEXT;
   `,
+  `
+  -- Kanban cards: one per piece of agent work, owned by the project; spec and plan are artifacts.
+  CREATE TABLE tasks (
+    id                TEXT PRIMARY KEY,
+    project_id        TEXT NOT NULL REFERENCES projects(id),
+    title             TEXT NOT NULL,
+    summary           TEXT NOT NULL,
+    status            TEXT NOT NULL DEFAULT 'todo',
+    agent_id          TEXT REFERENCES agents(id),
+    created_by        TEXT NOT NULL REFERENCES agents(id),
+    spec_artifact_id  TEXT REFERENCES artifacts(id),
+    plan_artifact_id  TEXT REFERENCES artifacts(id),
+    deployed          INTEGER NOT NULL DEFAULT 0,
+    deployed_by       TEXT,
+    created_at        TEXT NOT NULL,
+    updated_at        TEXT NOT NULL,
+    status_changed_at TEXT NOT NULL
+  );
+  CREATE INDEX tasks_board ON tasks(status, status_changed_at);
+  CREATE INDEX tasks_project ON tasks(project_id, status_changed_at);
+  ALTER TABLE artifacts ADD COLUMN task_id TEXT;
+  `,
 ];
 
 export function openDb(path: string): DB {

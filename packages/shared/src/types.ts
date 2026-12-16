@@ -95,6 +95,32 @@ export const CreateTodoSchema = z.object({
 
 export const PatchTodoSchema = z.object({ status: z.enum(TODO_STATUSES) });
 
+export const TASK_STATUSES = ['todo', 'in_progress', 'done', 'cancelled'] as const;
+export type TaskStatus = (typeof TASK_STATUSES)[number];
+
+const taskTitle = z.string().trim().min(1).max(200);
+const taskSummary = z.string().trim().min(1).max(2000);
+
+/** A Kanban card for a piece of agent work; it belongs to the project and outlives sessions. */
+export const CreateTaskSchema = z.object({
+  title: taskTitle,
+  summary: taskSummary,
+  status: z.enum(TASK_STATUSES).optional(),
+  spec_artifact_id: z.string().nullish(),
+  plan_artifact_id: z.string().nullish(),
+});
+export type CreateTask = z.input<typeof CreateTaskSchema>;
+
+export const PatchTaskSchema = z.object({
+  title: taskTitle.optional(),
+  summary: taskSummary.optional(),
+  status: z.enum(TASK_STATUSES).optional(),
+  spec_artifact_id: z.string().nullish(),
+  plan_artifact_id: z.string().nullish(),
+  deployed: z.boolean().optional(),
+});
+export type PatchTask = z.input<typeof PatchTaskSchema>;
+
 export const CreateArtifactJsonSchema = z.object({
   name: z.string().min(1),
   mime: z.string().default('text/html'),
@@ -183,6 +209,8 @@ export interface Artifact {
   mime: string;
   size: number;
   sha256: string;
+  /** The task card it was first attached to, as a spec or plan. */
+  task_id?: string | null;
   created_at: string;
 }
 
@@ -206,6 +234,33 @@ export interface Todo {
 export interface TodoView extends Todo {
   agent_name: string | null;
   project_name: string;
+}
+
+export interface Task {
+  id: string;
+  project_id: string;
+  title: string;
+  summary: string;
+  status: TaskStatus;
+  /** The agent on it now: the creator, or whoever last moved it to in_progress. */
+  agent_id: string | null;
+  created_by: string;
+  spec_artifact_id: string | null;
+  plan_artifact_id: string | null;
+  deployed: boolean;
+  /** 'human' when Felipe ticked it, else the agent id. */
+  deployed_by: string | null;
+  created_at: string;
+  updated_at: string;
+  status_changed_at: string;
+}
+
+export interface TaskView extends Task {
+  project_key: string;
+  project_name: string;
+  project_color: string | null;
+  agent_name: string | null;
+  agent_status: AgentStatus | null;
 }
 
 export interface SpineEvent {

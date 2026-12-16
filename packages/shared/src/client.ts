@@ -1,12 +1,16 @@
 import type {
   AgentView,
   Artifact,
+  CreateTask,
+  PatchTask,
   Inbox,
   Project,
   RegisterAgent,
   RequestStatus,
   SpineRequest,
   SpineResponse,
+  TaskStatus,
+  TaskView,
   Terminal,
   TodoStatus,
   TodoView,
@@ -156,6 +160,20 @@ export class SpineClient {
   }
   setTodoStatus(id: string, status: TodoStatus) {
     return this.call<{ todo: TodoView }>('PATCH', `/todos/${encodeURIComponent(id)}`, { status });
+  }
+  createTask(body: CreateTask) {
+    return this.call<{ task: TaskView }>('POST', '/tasks', body);
+  }
+  listTasks(opts: { status?: TaskStatus | 'all'; project?: string } = {}) {
+    const q = new URLSearchParams(Object.entries(opts).filter(([, v]) => v) as [string, string][]);
+    const qs = q.toString();
+    return this.call<{ tasks: TaskView[] }>('GET', `/tasks${qs ? `?${qs}` : ''}`);
+  }
+  getTask(id: string) {
+    return this.call<{ task: TaskView }>('GET', `/tasks/${encodeURIComponent(id)}`);
+  }
+  updateTask(id: string, patch: PatchTask) {
+    return this.call<{ task: TaskView }>('PATCH', `/tasks/${encodeURIComponent(id)}`, patch);
   }
   /** Fetching the inbox marks what it returns as read; `peek` doesn't. */
   inbox(since?: number, opts: { peek?: boolean } = {}) {

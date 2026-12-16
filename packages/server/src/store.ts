@@ -18,6 +18,9 @@ import {
   type SpineEvent,
   type SpineRequest,
   type SpineResponse,
+  type CreateTask,
+  type PatchTask,
+  type TaskView,
   type Terminal,
   type Todo,
   type TodoStatus,
@@ -45,6 +48,10 @@ const TERMINAL_SQL = TERMINAL_REQUEST_STATUSES.map((s) => `'${s}'`).join(',');
 const TODO_VIEW_SQL = `
   SELECT t.*, a.session_name AS agent_name, p.display_name AS project_name
   FROM todos t JOIN agents a ON a.id = t.agent_id JOIN projects p ON p.id = t.project_id`;
+const TASK_VIEW_SQL = `
+  SELECT t.*, p.key AS project_key, p.display_name AS project_name, p.color AS project_color,
+    a.session_name AS agent_name, a.status AS agent_status
+  FROM tasks t JOIN projects p ON p.id = t.project_id LEFT JOIN agents a ON a.id = t.agent_id`;
 const AGENT_VIEW_SQL = `
   SELECT a.*, p.key AS project_key, p.display_name AS project_name,
     (SELECT message FROM progress WHERE agent_id = a.id ORDER BY created_at DESC, rowid DESC LIMIT 1) AS last_progress
@@ -770,6 +777,112 @@ export class Store {
         .prepare('UPDATE todos SET status = ?, updated_by = ?, last_event_id = ?, updated_at = ?, done_at = ? WHERE id = ?')
         .run(status, agentId ?? 'human', ev, t, status === 'done' ? t : null, id);
       return this.getTodo(id);
+    })();
+  }
+
+  // ---------- tasks ----------
+
+  private requireArtifact(id: string) {
+    if (!this.db.prepare('SELECT 1 FROM artifacts WHERE id = ?').get(id)) throw new HttpError(400, `unknown artifact ${id}`);
+  }
+
+  private linkArtifacts(taskId: string, ids: (string | null | undefined)[]) {
+    for (const id of ids) if (id) this.db.prepare('UPDATE artifacts SET task_id = COALESCE(task_id, ?) WHERE id = ?').run(taskId, id);
+  }
+
+  /** The agent takes the card: it's on it now, and that is what it's working on. */
+  private takeTask(agentId: string, projectId: string, title: string) {
+    this.db.prepare('UPDATE agents SET current_task = ? WHERE id = ?').run(title, agentId);
+    this.emit('agent.updated', projectId, agentId, { current_task: title });
+  }
+
+  createTask(agentId: string, body: CreateTask): TaskView {
+    const me = this.requireAgent(agentId);
+    for (const id of [body.spec_artifact_id, body.plan_artifact_id]) if (id) this.requireArtifact(id);
+    const status = body.status ?? 'todo';
+    return this.db.transaction(() => {
+      const id = shortId('task');
+      const t = now();
+      this.resume(me.project_id, agentId);
+      this.db
+        .prepare(
+          `INSERT INTO tasks (id, project_id, title, summary, status, agent_id, created_by, spec_artifact_id, plan_artifact_id,
+             created_at, updated_at, status_changed_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(id, me.project_id, body.title, body.summary, status, agentId, agentId,
+          body.spec_artifact_id ?? null, body.plan_artifact_id ?? null, t, t, t);
+      this.linkArtifacts(id, [body.spec_artifact_id, body.plan_artifact_id]);
+      if (status === 'in_progress') this.takeTask(agentId, me.project_id, body.title);
+      this.emit('task.created', me.project_id, agentId, { task_id: id, title: body.title, status, from: null });
+      return this.getTask(id);
+    })();
+  }
+
+  getTask(id: string): TaskView {
+    const r = this.db.prepare(`${TASK_VIEW_SQL} WHERE t.id = ?`).get(id) as (Omit<TaskView, 'deployed'> & { deployed: number }) | undefined;
+    if (!r) throw new HttpError(404, `no task ${id}`);
+    return { ...r, deployed: !!r.deployed };
+  }
+
+  /** Newest move first. Cancelled cards only with status 'cancelled' or 'all'. */
+  listTasks(opts: { status?: string; project?: string } = {}): TaskView[] {
+    const where: string[] = [];
+    const args: unknown[] = [];
+    if (!opts.status) where.push(`t.status != 'cancelled'`);
+    else if (opts.status !== 'all') (where.push('t.status = ?'), args.push(opts.status));
+    if (opts.project) (where.push('t.project_id = ?'), args.push(this.resolveProject(opts.project).id));
+    return (
+      this.db
+        .prepare(`${TASK_VIEW_SQL} ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY t.status_changed_at DESC, t.rowid DESC LIMIT 500`)
+        .all(...args) as (Omit<TaskView, 'deployed'> & { deployed: number })[]
+    ).map((r) => ({ ...r, deployed: !!r.deployed }));
+  }
+
+  /**
+   * An agent in the card's project changes anything; moving it to in_progress takes it.
+   * Without a session it is Felipe, who can only tick or untick deployed.
+   */
+  updateTask(agentId: string | null, id: string, patch: PatchTask): TaskView {
+    const task = this.getTask(id);
+    const keys = (Object.keys(patch) as (keyof PatchTask)[]).filter((k) => patch[k] !== undefined);
+    if (agentId) {
+      const me = this.requireAgent(agentId);
+      if (me.project_id !== task.project_id) throw new HttpError(403, `task ${id} belongs to ${task.project_key}; only its project's agents can change it`);
+    } else if (keys.some((k) => k !== 'deployed')) {
+      throw new HttpError(403, 'from the web only deployed can change; agents move cards');
+    }
+    for (const k of ['spec_artifact_id', 'plan_artifact_id'] as const) if (patch[k]) this.requireArtifact(patch[k]!);
+    const status = patch.status ?? task.status;
+    let deployed = patch.deployed ?? task.deployed;
+    if (patch.deployed && status !== 'done') throw new HttpError(400, 'only a done card can be deployed');
+    if (status !== 'done') deployed = false;
+    const next = {
+      title: patch.title ?? task.title,
+      summary: patch.summary ?? task.summary,
+      spec_artifact_id: patch.spec_artifact_id !== undefined ? patch.spec_artifact_id : task.spec_artifact_id,
+      plan_artifact_id: patch.plan_artifact_id !== undefined ? patch.plan_artifact_id : task.plan_artifact_id,
+    };
+    const takes = !!agentId && patch.status === 'in_progress' && (task.status !== 'in_progress' || task.agent_id !== agentId);
+    const changed =
+      takes || status !== task.status || deployed !== task.deployed ||
+      (Object.keys(next) as (keyof typeof next)[]).some((k) => next[k] !== task[k]);
+    if (!changed) return task;
+    return this.db.transaction(() => {
+      const t = now();
+      if (agentId) this.resume(task.project_id, agentId);
+      this.db
+        .prepare(
+          `UPDATE tasks SET title = ?, summary = ?, status = ?, agent_id = ?, spec_artifact_id = ?, plan_artifact_id = ?,
+             deployed = ?, deployed_by = ?, updated_at = ?, status_changed_at = ? WHERE id = ?`,
+        )
+        .run(next.title, next.summary, status, takes ? agentId : task.agent_id, next.spec_artifact_id, next.plan_artifact_id,
+          deployed ? 1 : 0, deployed === task.deployed ? task.deployed_by : deployed ? (agentId ?? 'human') : null,
+          t, status !== task.status ? t : task.status_changed_at, id);
+      this.linkArtifacts(id, [next.spec_artifact_id, next.plan_artifact_id]);
+      if (takes) this.takeTask(agentId!, task.project_id, next.title);
+      this.emit('task.updated', task.project_id, agentId, { task_id: id, title: next.title, status, from: task.status, deployed });
+      return this.getTask(id);
     })();
   }
 

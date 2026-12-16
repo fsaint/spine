@@ -11,6 +11,8 @@ import {
   PatchRequestSchema,
   PatchSelfSchema,
   PatchTodoSchema,
+  CreateTaskSchema,
+  PatchTaskSchema,
   PostUsageSchema,
   ProgressSchema,
   RegisterAgentSchema,
@@ -141,9 +143,10 @@ export function createApp(store: Store, opts: AppOptions) {
         if (wantsHtml) return c.html(LOGIN_HTML(query ? 'That token is not right.' : null), 401);
         return c.json({ error: 'unauthorized' }, 401);
       }
-      // The one write the view token may make: Felipe ticking off a TODO from the wall display.
-      const todoTick = c.req.method === 'PATCH' && /^\/todos\/[^/]+$/.test(c.req.path) && !c.req.header('x-spine-session');
-      if (r === 'view' && c.req.method !== 'GET' && c.req.method !== 'HEAD' && !todoTick) {
+      // The writes the view token may make, from the wall display: Felipe ticking off a TODO,
+      // or ticking a task card deployed. The store refuses anything else without a session.
+      const ownerTick = c.req.method === 'PATCH' && /^\/(todos|tasks)\/[^/]+$/.test(c.req.path) && !c.req.header('x-spine-session');
+      if (r === 'view' && c.req.method !== 'GET' && c.req.method !== 'HEAD' && !ownerTick) {
         return c.json({ error: 'read-only token' }, 403);
       }
       if (query) {
@@ -275,6 +278,16 @@ export function createApp(store: Store, opts: AppOptions) {
     const { status } = await parse(c, PatchTodoSchema);
     return c.json({ todo: store.setTodoStatus(c.get('session'), c.req.param('id'), status) });
   });
+
+  // ---------- tasks ----------
+
+  app.post('/tasks', async (c) => c.json({ task: store.createTask(c.get('session')!, await parse(c, CreateTaskSchema)) }));
+  app.get('/tasks', (c) => c.json({ tasks: store.listTasks({ status: c.req.query('status'), project: c.req.query('project') }) }));
+  app.get('/tasks/:id', (c) => c.json({ task: store.getTask(c.req.param('id')) }));
+  // With a session: an agent of the card's project. Without: Felipe, who can only tick deployed.
+  app.patch('/tasks/:id', async (c) =>
+    c.json({ task: store.updateTask(c.get('session'), c.req.param('id'), await parse(c, PatchTaskSchema)) }),
+  );
 
   // ---------- artifacts ----------
 

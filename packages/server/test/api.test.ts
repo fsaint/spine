@@ -647,3 +647,85 @@ describe('usage', () => {
     expect((await client(null, VIEW).usage()).days).toBe(7);
   });
 });
+
+describe('tasks', () => {
+  const card = { title: 'Task board', summary: 'Kanban for agents' };
+  const view = (method: string, path: string, body?: string) =>
+    app.request(path, { method, headers: { authorization: `Bearer ${VIEW}`, 'content-type': 'application/json' }, body });
+  const md = (c: SpineClient, name: string) => c.putArtifact({ name, mime: 'text/markdown', content: `# ${name}` });
+
+  it('agents create, move and finish cards; moving sets the agent and current_task', async () => {
+    const a = await agent('a1');
+    const { artifact: spec } = await md(a, 'spec.md');
+    const { task: t } = await a.createTask({ ...card, spec_artifact_id: spec.id });
+    expect(t).toMatchObject({ status: 'todo', agent_id: 'a1', created_by: 'a1', spec_artifact_id: spec.id, plan_artifact_id: null,
+      deployed: false, project_key: 'github.com/fsaint/spine', agent_name: 'a1', agent_status: 'online' });
+    expect((await a.getArtifact(spec.id)).artifact).toMatchObject({ task_id: t.id });
+    expect((await a.getTask(t.id)).task.id).toBe(t.id);
+    const moved = (await a.updateTask(t.id, { status: 'in_progress' })).task;
+    expect(moved.status).toBe('in_progress');
+    expect(moved.status_changed_at >= t.status_changed_at).toBe(true);
+    expect((await a.me()).agent.current_task).toBe('Task board');
+    await expect(a.updateTask(t.id, { deployed: true })).rejects.toMatchObject({ status: 400 });
+    expect((await a.updateTask(t.id, { status: 'done', deployed: true })).task).toMatchObject({ status: 'done', deployed: true, deployed_by: 'a1' });
+    expect((await a.me()).agent.current_task).toBe('Task board');
+    expect((await a.updateTask(t.id, { status: 'in_progress' })).task).toMatchObject({ deployed: false, deployed_by: null });
+  });
+
+  it('relinks a replaced spec and keeps the old artifact', async () => {
+    const a = await agent('a1');
+    const { artifact: v1 } = await md(a, 'spec-v1.md');
+    const { artifact: v2 } = await md(a, 'spec-v2.md');
+    const { task: t } = await a.createTask({ ...card, spec_artifact_id: v1.id });
+    expect((await a.updateTask(t.id, { spec_artifact_id: v2.id })).task.spec_artifact_id).toBe(v2.id);
+    expect((await a.getArtifact(v1.id)).artifact.task_id).toBe(t.id);
+    expect((await a.getArtifact(v2.id)).artifact.task_id).toBe(t.id);
+    await expect(a.createTask({ ...card, plan_artifact_id: 'art_nope' })).rejects.toMatchObject({ status: 400 });
+    await expect(a.updateTask(t.id, { plan_artifact_id: 'art_nope' })).rejects.toMatchObject({ status: 400 });
+    await expect(a.createTask({ ...card, title: ' ' })).rejects.toMatchObject({ status: 400 });
+  });
+
+  it('keeps cards when the session ends, and a project sibling takes over', async () => {
+    const a = await agent('a1');
+    const b = await agent('a2');
+    const other = await agent('a3', { remote: 'git@github.com:fsaint/other.git', cwd: '/Users/f/git/other' });
+    const { task: t } = await a.createTask({ ...card, status: 'in_progress' });
+    await a.end();
+    expect((await b.listTasks()).tasks.find((x) => x.id === t.id)).toMatchObject({ status: 'in_progress', agent_id: 'a1', agent_status: 'offline' });
+    expect((await b.updateTask(t.id, { status: 'in_progress' })).task).toMatchObject({ agent_id: 'a2', agent_name: 'a2' });
+    await expect(other.updateTask(t.id, { summary: 'mine now' })).rejects.toMatchObject({ status: 403 });
+    expect((await b.getTask(t.id)).task.summary).toBe(card.summary);
+  });
+
+  it('Felipe and the view token can only tick deployed', async () => {
+    const a = await agent('a1');
+    const { task: t } = await a.createTask({ ...card, status: 'done' });
+    const on = await view('PATCH', `/tasks/${t.id}`, '{"deployed":true}');
+    expect(on.status).toBe(200);
+    expect((await on.json()).task).toMatchObject({ deployed: true, deployed_by: 'human' });
+    expect((await view('PATCH', `/tasks/${t.id}`, '{"deployed":false}')).status).toBe(200);
+    expect((await view('PATCH', `/tasks/${t.id}`, '{"title":"x"}')).status).toBe(403);
+    expect((await view('POST', '/tasks', JSON.stringify(card))).status).toBe(403);
+    await expect(client(null).updateTask(t.id, { status: 'todo' })).rejects.toMatchObject({ status: 403 });
+    await expect(client(null).createTask(card)).rejects.toMatchObject({ status: 401 });
+    expect((await a.getTask(t.id)).task).toMatchObject({ title: card.title, status: 'done', deployed: false });
+  });
+
+  it('hides cancelled cards by default, filters by project, emits events, lifts a pause', async () => {
+    const a = await agent('a1');
+    const other = await agent('a3', { remote: 'git@github.com:fsaint/other.git', cwd: '/Users/f/git/other' });
+    const { task: gone } = await a.createTask({ ...card, title: 'Dropped' });
+    await a.updateTask(gone.id, { status: 'cancelled' });
+    await other.createTask({ ...card, title: 'Elsewhere' });
+    expect((await a.listTasks()).tasks.map((x) => x.title)).not.toContain('Dropped');
+    expect((await a.listTasks({ status: 'all' })).tasks.map((x) => x.title)).toContain('Dropped');
+    expect((await a.listTasks({ project: 'github.com/fsaint/spine' })).tasks.map((x) => x.title)).toEqual([]);
+    const evs = (store.db.prepare(`SELECT type, payload FROM events WHERE type LIKE 'task.%' ORDER BY id`).all() as { type: string; payload: string }[])
+      .map((e) => ({ type: e.type, ...JSON.parse(e.payload) }));
+    expect(evs[0]).toMatchObject({ type: 'task.created', task_id: gone.id, title: 'Dropped', status: 'todo', from: null });
+    expect(evs[1]).toMatchObject({ type: 'task.updated', task_id: gone.id, status: 'cancelled', from: 'todo' });
+    await a.pauseProject();
+    await a.createTask(card);
+    expect(store.listProjects().find((p) => p.key === 'github.com/fsaint/spine')!.paused_at).toBeNull();
+  });
+});
