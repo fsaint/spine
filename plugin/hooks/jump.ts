@@ -207,6 +207,21 @@ export async function jumpTo($: $, row: JumpRow): Promise<string> {
   return note
 }
 
+/**
+ * Jumps to the tab a session runs in, by its Spine id: from the rows already listed when
+ * they have it, else after one scan. What came of it, in a few words.
+ */
+export async function jumpToAgent($: $, agentId: string, name: string): Promise<string> {
+  const known = (await read($, jumpList)).rows.find(r => r.agentId === agentId)
+  if (known) {
+    const out = await jumpTo($, known)
+    if (out.startsWith('Jumped')) return out
+  }
+  // Not listed yet, or its tab was moved or closed since: look again.
+  const row = (await scan($)).rows.find(r => r.agentId === agentId)
+  return row ? jumpTo($, row) : `${name}: not in an iTerm2 tab on this Mac`
+}
+
 const HOW = 'Press one in the Spine pane, or /spine-jump <number or name>.'
 
 export function registerJump(on: On): void {

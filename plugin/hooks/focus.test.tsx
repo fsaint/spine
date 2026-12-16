@@ -2,7 +2,7 @@ import { expect, mock, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
-import { claudeJsonPath, connectorName, disabledHere, offName, pluginStates, withPluginOff, inFilter, mcpLabel, withConnectorOff, withConnectors, mcpLines, mcpServers, mcpTools, moveCommands, moveTargets, openLines, scoped, serverScopes, skillGroups, skillLines, toolNames, useLine, usedLines } from './focus'
+import { claudeJsonPath, connectorName, disabledHere, offName, pluginStates, projectKey, waitLine, waitQueue, withPluginOff, inFilter, mcpLabel, withConnectorOff, withConnectors, mcpLines, mcpServers, mcpTools, moveCommands, moveTargets, openLines, scoped, serverScopes, skillGroups, skillLines, toolNames, useLine, usedLines } from './focus'
 
 const PANE = {
   plugin: 'spine',
@@ -19,7 +19,7 @@ const PANE = {
 } as const
 
 
-type World = { front: string; tty: string | null; termId?: string; idleNs?: number; ps: string; sessions: Record<string, string>; placed?: boolean; claudeJson?: unknown; env?: Record<string, string> }
+type World = { front: string; tty: string | null; termId?: string; idleNs?: number; ps: string; sessions: Record<string, string>; placed?: boolean; claudeJson?: unknown; env?: Record<string, string>; list?: string; psAll?: string }
 
 const files: Record<string, string> = {}
 let probes = 0
@@ -28,6 +28,8 @@ const requests: string[] = []
 const usage: { buckets: unknown[] }[] = []
 /** The commands a move ran, with where it ran them. */
 const ran: { argv: readonly string[]; cwd?: string }[] = []
+/** The splits a jump selected, by iTerm2's id. */
+const selected: string[] = []
 
 // Far more than three pane lines of summary.
 const LONG = Array.from({ length: 60 }, (_, i) => `word${String(i + 1).padStart(2, '0')}`).join(' ')
@@ -74,6 +76,7 @@ function world(on: On, w: World) {
   })
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   ran.length = 0
+  selected.length = 0
   on('process.run', (_, e) => {
     // The mod's own mkdir of ~/.config/spine/mcp is not a move.
     const isMove = e.argv[0] === 'claude' || e.argv[0] === 'mv' || e.argv[0] === '/usr/bin/trash' || (e.argv[0] === 'mkdir' && !!e.argv[2]?.endsWith('/.claude/skills'))
@@ -81,6 +84,14 @@ function world(on: On, w: World) {
     if (e.argv[0] === 'rm' && e.argv[1] === '-f') delete files[e.argv[2]]
     const ok = (stdout: string) => ({ value: { exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } })
     if (e.argv[0] === 'sh') return ok(`"LSDisplayName"="${w.front}"`)
+    // The Sessions scan and a jump: iTerm2's splits, then the select of one by its id.
+    if (e.argv[0] === 'osascript' && e.argv[3]) {
+      if (!w.list?.includes(`|${e.argv[3]}|`)) return ok('gone')
+      selected.push(e.argv[3])
+      return ok('ok')
+    }
+    if (e.argv[0] === 'osascript' && e.argv[2]?.includes('set out to')) return ok(w.list ?? '')
+    if (e.argv[0] === 'ps' && e.argv.includes('tty=,pid=,comm=')) return ok(w.psAll ?? '')
     if (e.argv[0] === 'osascript') probes++
     if (e.argv[0] === 'osascript') return w.tty ? ok(`${w.tty} ${w.termId ?? 'TERM-1'}`) : ok('')
     if (e.argv[0] === 'ioreg') return ok(`"HIDIdleTime" = ${w.idleNs ?? 1_000_000_000}`)
@@ -731,6 +742,14 @@ test('any server turns off for one project, by the name /mcp lists it under', ()
     { name: 'playwright', tools: 0, scope: 'user', key: 'playwright', display: 'playwright', off: true },
     { name: 'plugin_posthog_posthog', tools: 0, scope: 'plugin', display: 'plugin:posthog:posthog', off: true },
   ])
+  // A project is keyed by its git root: a session in a folder of the repo is under the repo's entry.
+  const keyed = { projects: { '/biz': {}, '/biz/old/sub': {}, '/other': {} } }
+  expect(projectKey(keyed, '/biz/Unholster', '/biz')).toBe('/biz')
+  expect(projectKey(keyed, '/biz/old/sub', '/biz')).toBe('/biz')
+  // No git root to go by: the folder's own entry, then the nearest above it.
+  expect(projectKey(keyed, '/biz/old/sub/deep', null)).toBe('/biz/old/sub')
+  expect(projectKey(keyed, '/biz/Unholster', null)).toBe('/biz')
+  expect(projectKey(keyed, '/nowhere/x', '/nowhere')).toBeNull()
   expect(claudeJsonPath('/home/me', null)).toBe('/home/me/.claude.json')
   expect(claudeJsonPath('/home/me', '/cfg')).toBe('/cfg/.claude.json')
 })
@@ -821,5 +840,84 @@ test('a whole plugin goes off here, in the project\'s local settings', async ($,
   await clock.settle()
   expect(JSON.parse(files['/work/app/.claude/settings.local.json.spine-tmp'] ?? '{}')).toEqual({ permissions: { allow: ['Bash(ls:*)'] } })
   expect(await drawn()).toContain('  on here; new sessions in this project load it (or /reload-plugins now)')
+  await ui.unmount()
+})
+
+test('the queue of sessions waiting on the person, on its own', () => {
+  const a = (id: string, extra: object) => ({ ...AGENTS['agent-b'], id, session_name: id, project_name: 'p', ...extra })
+  const at = (min: number) => new Date(Date.now() - min * 60_000).toISOString()
+  const queue = waitQueue(
+    [
+      a('done-old', { status: 'waiting', waiting_since: at(50), waiting_reason: 'Shipped the fix; tests pass.' }),
+      a('asks', { status: 'waiting', waiting_since: at(2), waiting_reason: 'Claude needs your permission to use Bash' }),
+      a('shown', { status: 'waiting', waiting_since: at(9), waiting_reason: 'x' }),
+      a('busy', { status: 'online' }),
+      a('subagents', { status: 'delegating', waiting_since: at(1), waiting_reason: 'waiting on 2 subagents' }),
+      a('asks-old', { status: 'waiting', waiting_since: at(7), waiting_reason: 'needs your attention' }),
+      a('done', { status: 'waiting', waiting_since: at(3), waiting_reason: null }),
+    ],
+    'shown',
+  )
+  // Blocked mid-turn first, then turns that ended; the longest waiting first in each. Not the one shown, not one waiting on subagents.
+  expect(queue.map(w => [w.id, w.blocked])).toEqual([['asks-old', true], ['asks', true], ['done-old', false], ['done', false]])
+  expect(waitLine(queue[1]!, 80)).toBe('!  2m  asks · p  Claude needs your permission to use Bash')
+  expect(waitLine(queue[2]!, 80)).toBe('· 50m  done-old · p  Shipped the fix; tests pass.')
+  expect(waitLine(queue[2]!, 24)).toBe('· 50m  done-old · p  Sh…')
+  expect(waitLine(queue[3]!, 80)).toBe('·  3m  done · p')
+})
+
+test('a waiting session is queued under Sessions, and a press jumps to its tab', async ($, on) => {
+  // agent-b is in front; agent-a waits in another tab.
+  const w: World = { front: 'iTerm2', tty: '/dev/ttys003', ps: '  303 claude\n', sessions: { '202': 'agent-a', '303': 'agent-b' }, list: '1|2|A|/dev/ttys002\n1|3|B|/dev/ttys003\n', psAll: 'ttys002  202 claude\nttys003  303 claude\n' }
+  world(on, w)
+  on('session.id', () => ({ value: 'agent-b' }))
+  const clock = mock.clock(on)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await clock.advance(500); await clock.settle(); await clock.advance(500); await clock.settle()
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal', viewport: { columns: 160, rows: 40, isFullscreen: true } })
+  const drawn = async () => (await ui.findAll({})).filter(t => t.type === 'Text' || t.type === 'Button').map(t => t.text).join('\n')
+  expect((await drawn()).replace(/ +\d+s  /, ' 1s  ')).toContain('▸ Sessions\n \nWaiting on you · 1\n· 1s  hud work · spine  needs your go')
+  await ui.press({ key: 'wait:agent-a' })
+  await clock.settle()
+  expect(selected).toEqual(['A'])
+  expect(await drawn()).not.toContain('finding hud work')
+  // Its tab is gone from iTerm2: the press says so.
+  w.list = '1|3|B|/dev/ttys003\n'
+  w.psAll = 'ttys003  303 claude\n'
+  selected.length = 0
+  await ui.press({ key: 'wait:agent-a' })
+  await clock.settle()
+  expect(selected).toEqual([])
+  expect(await drawn()).toContain('  hud work: not in an iTerm2 tab on this Mac')
+  await ui.unmount()
+})
+
+test('the session shown is not in its own queue', async ($, on) => {
+  world(on, { front: 'iTerm2', tty: '/dev/ttys003', ps: '  202 claude\n', sessions: { '202': 'agent-a' } })
+  const clock = mock.clock(on)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await clock.advance(500); await clock.settle(); await clock.advance(500); await clock.settle()
+  expect(await texts($, 40)).not.toContain('Waiting on you')
+})
+
+test('off here finds the project under its git root when the session started in a folder of it', async ($, on) => {
+  // The session runs in /work/app; Claude Code keeps the project under /work.
+  const claudeJson = { mcpServers: { playwright: {}, higgsfield: {} }, projects: { '/work': { disabledMcpServers: ['higgsfield'] } } }
+  world(on, { front: 'iTerm2', tty: '/dev/ttys003', ps: '  202 claude\n', sessions: { '202': 'agent-a' }, claudeJson })
+  on('session.id', () => ({ value: 'agent-a' }))
+  on('tool.list', () => ({ value: [{ name: 'mcp__playwright__click', description: '', mcp: true }] }))
+  const clock = mock.clock(on)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await clock.advance(500); await clock.settle(); await clock.advance(500); await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal', viewport: { columns: 160, rows: 40, isFullscreen: true } })
+  const drawn = async () => (await ui.findAll({})).filter(t => t.type === 'Text' || t.type === 'Button').map(t => t.text).join('\n')
+  // What is off under /work is off here too.
+  expect(await drawn()).toContain('▸ higgsfield  –  user · off here')
+  await ui.press({ key: 'mcp:playwright' })
+  await ui.press({ key: 'toggle:playwright' })
+  await clock.settle()
+  expect(JSON.parse(files['/home/me/.claude.json.spine-tmp'] ?? '{}').projects).toEqual({ '/work': { disabledMcpServers: ['higgsfield', 'playwright'] } })
+  expect(await drawn()).toContain('  off here; new sessions in this project skip it (or /mcp now)')
   await ui.unmount()
 })

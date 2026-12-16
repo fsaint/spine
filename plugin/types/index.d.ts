@@ -33,6 +33,8 @@ export type Focus = {
   artifacts: FocusArtifact[]
   /** Why the pane is not following live right now, e.g. "iTerm2 not frontmost". */
   note: string | null
+  /** The other sessions waiting on the person, those blocked on an answer first, then the longest waiting. */
+  queue: FocusWait[]
   /** The MCP servers that session has connected, as it last published them. */
   mcp: FocusMcp[]
   /** The skills that session has, grouped by where they come from; null until it publishes them. */
@@ -48,6 +50,18 @@ export type Focus = {
   /** Whether that session has wake on: it starts a turn to report Spine messages that arrive while it's idle. */
   wake: boolean
   updatedAt: string | null
+}
+
+/** One session waiting on the person, as the pane's queue lists it. */
+export type FocusWait = {
+  id: string
+  name: string
+  project: string
+  /** Since when (ISO), when Spine says. */
+  since: string | null
+  reason: string | null
+  /** Stopped mid-turn on a permission prompt or a question, rather than at the end of a turn. */
+  blocked: boolean
 }
 
 /** One tool call or one skill load, as it began. */

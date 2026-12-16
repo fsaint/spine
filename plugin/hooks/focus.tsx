@@ -1,11 +1,11 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface as $, Register } from 'claude-code'
 
-import type { Focus, FocusAgent, FocusArtifact, FocusCache, FocusMcp, FocusPlugin, FocusSkillGroup, FocusSkills, FocusUse, FocusView, McpCache, Scope, ScopeFilter, SnapshotCache, Uses } from '../types'
+import type { Focus, FocusAgent, FocusArtifact, FocusCache, FocusMcp, FocusPlugin, FocusSkillGroup, FocusWait, FocusSkills, FocusUse, FocusView, McpCache, Scope, ScopeFilter, SnapshotCache, Uses } from '../types'
 import { bannerLines, bannerName } from './banner'
 import { registerSortTabs } from './sorttabs'
 import { sessionOnTty } from './tty'
-import { JUMP_EMPTY, JUMP_SHAPE, jumpLines, jumpTo, refreshJump, registerJump, toggleJump } from './jump'
+import { JUMP_EMPTY, JUMP_SHAPE, jumpLines, jumpTo, jumpToAgent, refreshJump, registerJump, toggleJump } from './jump'
 import { declareTerminal, registerTerminal } from './terminal'
 import { isWakeOn, registerWake, setWake, startWake } from './wake'
 import { BUCKET_MS, FLUSH_MS, Meter, flush, measure } from './usage'
@@ -42,10 +42,12 @@ const SKILLS_MS = 60000
 /** How many uses a session keeps, and how many the pane lists. */
 const RECENT_KEPT = 12
 const RECENT_SHOWN = 5
-const EMPTY: Focus = { agent: null, artifacts: [], note: null, mcp: [], skills: null, recent: [], dirs: [], wake: false, updatedAt: null }
+/** How many waiting sessions the pane lists before `+N more`. */
+const QUEUE_SHOWN = 5
+const EMPTY: Focus = { agent: null, artifacts: [], note: null, queue: [], mcp: [], skills: null, recent: [], dirs: [], wake: false, updatedAt: null }
 
 // Change the tag when Focus's fields change: it declines what an earlier version stored.
-const focus = atom({ plugin: 'spine', key: 'focus' } as const, EMPTY, { shape: 'focus-10' })
+const focus = atom({ plugin: 'spine', key: 'focus' } as const, EMPTY, { shape: 'focus-11' })
 
 // What this session used, kept across reloads of the plugin. Change the tag when Uses's fields change.
 const uses = atom({ plugin: 'spine', key: 'uses' } as const, { mcp: {}, skills: {} } as Uses, { shape: 'uses-1' })
@@ -369,16 +371,40 @@ async function sessionDirs($: $): Promise<string[]> {
   return [...new Set([await $.session.root().catch(() => ''), await $.session.cwd().catch(() => '')].filter(Boolean))]
 }
 
+/**
+ * The key of a session's project in `.claude.json`. Claude Code keys a project by its git
+ * root, not by the folder the session started in, so a session in `repo/sub` is under
+ * `repo`. `toplevel` is that root when git gives one; without an entry there, the folder's
+ * own entry, then the nearest folder above that has one. Null when none has.
+ */
+export function projectKey(claudeJson: unknown, dir: string, toplevel: string | null): string | null {
+  const projects = at(claudeJson, 'projects')
+  const has = (k: string) => !!at(projects, k) && typeof at(projects, k) === 'object'
+  if (toplevel && has(toplevel)) return toplevel
+  for (let d = dir; d && d !== '/'; d = d.slice(0, d.lastIndexOf('/'))) if (has(d)) return d
+  return null
+}
+
+const gitRoot = async ($: $, dir: string) => sh($, ['git', '-C', dir, 'rev-parse', '--show-toplevel'])
+
+/** `dirs` with the project's key in `.claude.json` added when it is neither of them. */
+async function withKey($: $, dirs: readonly string[], claudeJson: unknown): Promise<string[]> {
+  const key = dirs[0] ? projectKey(claudeJson, dirs[0], await gitRoot($, dirs[0])) : null
+  return key && !dirs.includes(key) ? [...dirs, key] : [...dirs]
+}
+
 /** Reads the three config files and answers each server's scope; an unreadable file counts for nothing. */
 async function readScopes($: $, h: string, dirs: readonly string[], configDir: string | null): Promise<{ scopes: Map<string, ScopeInfo>; off: string[]; plugins: string[] }> {
   const mcpJson = await Promise.all(dirs.map(d => readJson<unknown>($, `${d}/.mcp.json`)))
   const claudeJson = await readJson<unknown>($, claudeJsonPath(h, configDir))
   const installed = await readJson<unknown>($, `${configDir || `${h}/.claude`}/plugins/installed_plugins.json`)
-  const scopes = serverScopes(dirs, mcpJson, claudeJson, installed)
+  // The project's entry may sit under a folder above the session's: its local servers and its off list are there.
+  const keyed = await withKey($, dirs, claudeJson)
+  const scopes = serverScopes(keyed, mcpJson, claudeJson, installed)
   const user = await readJson<unknown>($, `${configDir || `${h}/.claude`}/settings.json`)
   const project = await Promise.all(dirs.map(d => readJson<unknown>($, `${d}/.claude/settings.json`)))
   const local = await Promise.all(dirs.map(d => readJson<unknown>($, localSettings(d))))
-  return { scopes, off: disabledHere(dirs, claudeJson), plugins: keys(at(installed, 'plugins')).map(id => id.split('@')[0] ?? id), pluginsHere: pluginStates(user, project, local) }
+  return { scopes, off: disabledHere(keyed, claudeJson), plugins: keys(at(installed, 'plugins')).map(id => id.split('@')[0] ?? id), pluginsHere: pluginStates(user, project, local) }
 }
 
 /** A project's own settings, which are not committed: where the pane turns a plugin off for that project. */
@@ -548,7 +574,9 @@ async function toggleConnector($: $, display: string, dirs: readonly string[], i
     const shown = configDir ? path : '~/.claude.json'
     for (let i = 0; i < 3; i++) {
       const text = await $.fs.read(path)
-      const next = withConnectorOff(JSON.parse(text), root, display, isOff)
+      const parsed: unknown = JSON.parse(text)
+      const key = projectKey(parsed, root, await gitRoot($, root))
+      const next = key ? withConnectorOff(parsed, key, display, isOff) : null
       if (!next) return `no entry for ${root} in ${shown}`
       if ((await $.fs.read(path)) !== text) continue
       await $.fs.write(`${path}.spine-tmp`, JSON.stringify(next, null, 2))
@@ -618,7 +646,7 @@ async function serverConfig($: $, h: string, key: string, from: Scope, dirs: rea
   }
   const claudeJson = await readJson<unknown>($, `${h}/.claude.json`)
   if (from === 'user') return { config: at(at(claudeJson, 'mcpServers'), key), dir: root }
-  for (const d of dirs) {
+  for (const d of await withKey($, dirs, claudeJson)) {
     const config = at(at(at(at(claudeJson, 'projects'), d), 'mcpServers'), key)
     if (config) return { config, dir: d }
   }
@@ -751,12 +779,34 @@ async function publishMcp($: $, h: string, now: number) {
   }
 }
 
+/** A reason a hook gives when a session stopped mid-turn: a permission prompt, or a dialog that needs an answer. */
+const BLOCKED = /^Claude needs your permission|needs your (attention|approval|input\b)/i
+
+/**
+ * The sessions waiting on the person, without the one shown: those stopped mid-turn on a
+ * permission prompt or a question first, then those whose turn ended; the longest waiting
+ * first in each. A session waiting on its own subagents is not waiting on the person.
+ */
+export function waitQueue(agents: readonly FocusAgent[], shown: string | null): FocusWait[] {
+  const since = (a: FocusWait) => (a.since ? Date.parse(a.since) || 0 : Number.MAX_SAFE_INTEGER)
+  return agents
+    .filter(a => a.status === 'waiting' && a.id !== shown)
+    .map(a => ({ id: a.id, name: a.session_name ?? a.id.slice(0, 8), project: a.project_name, since: a.waiting_since, reason: a.waiting_reason, blocked: BLOCKED.test(a.waiting_reason ?? '') }))
+    .sort((a, b) => Number(b.blocked) - Number(a.blocked) || since(a) - since(b))
+}
+
+/** One queue row: `! 4m  fix-login · spine  Claude needs your permission to use Bash`, cut to `columns`. */
+export function waitLine(w: FocusWait, columns: number): string {
+  const line = `${w.blocked ? '!' : '·'} ${pad(w.since ? age(w.since) : '', 3)}  ${w.name} · ${w.project}${w.reason ? `  ${w.reason.replace(/\s+/g, ' ')}` : ''}`
+  return line.length > columns ? `${line.slice(0, Math.max(1, columns - 1))}…` : line
+}
+
 function compose(f: FocusCache, snap: SnapshotCache | null, own: McpCache | null = null, wake = false): Focus {
   const id = f.targetId
   const agent = (id && (snap?.agents.find(a => a.id === id) ?? snap?.extra[id])) || null
   const artifacts = agent && snap ? snap.artifacts.filter(x => x.agent_id && snap.projects[x.agent_id] === agent.project_id).slice(0, 8) : []
   const note = f.note ?? (id && !agent && snap ? 'session not known to Spine' : null)
-  return { agent, artifacts, note, mcp: agent ? (own?.servers ?? []) : [], skills: agent ? (own?.skills ?? null) : null, recent: agent ? (own?.recent ?? []) : [], dirs: agent ? (own?.dirs ?? []) : [], ...(agent && own?.configDir !== undefined ? { configDir: own.configDir } : {}), ...(agent && own?.plugins ? { plugins: own.plugins } : {}), wake: !!agent && wake, updatedAt: new Date().toISOString() }
+  return { agent, artifacts, note, queue: waitQueue(snap?.agents ?? [], id), mcp: agent ? (own?.servers ?? []) : [], skills: agent ? (own?.skills ?? null) : null, recent: agent ? (own?.recent ?? []) : [], dirs: agent ? (own?.dirs ?? []) : [], ...(agent && own?.configDir !== undefined ? { configDir: own.configDir } : {}), ...(agent && own?.plugins ? { plugins: own.plugins } : {}), wake: !!agent && wake, updatedAt: new Date().toISOString() }
 }
 
 async function show($: $, next: Focus) {
@@ -956,6 +1006,26 @@ export const register: Register = on => {
         : []),
       ...(j.open && j.note ? [<Text color="warning">{`  ${j.note}`}</Text>] : []),
     ]
+    // The queue: every other session waiting on the person, always drawn when there is one. A press jumps to its tab.
+    const pressWait = (w: FocusWait) => async () => {
+      await update($, view, x => ({ ...x, confirm: null, moved: { row: 'wait', text: `finding ${w.name}…` } }))
+      const text = await jumpToAgent($, w.id, w.name)
+      await update($, view, x => ({ ...x, moved: text.startsWith('Jumped') ? null : { row: 'wait', text } }))
+    }
+    const blocked = f.queue.filter(w => w.blocked).length
+    const queue = f.queue.length
+      ? [
+          <Text> </Text>,
+          <Text bold color={blocked ? 'warning' : undefined}>{`Waiting on you · ${f.queue.length}${blocked && blocked < f.queue.length ? ` (${blocked} blocked)` : ''}`}</Text>,
+          ...f.queue.slice(0, QUEUE_SHOWN).map(w => (
+            <Button key={`wait:${w.id}`} plain dimColor={!w.blocked} onPress={pressWait(w)}>
+              {waitLine(w, Math.max(10, e.props.bodyColumns - 1))}
+            </Button>
+          )),
+          ...(f.queue.length > QUEUE_SHOWN ? [<Text dimColor>{`  +${f.queue.length - QUEUE_SHOWN} more`}</Text>] : []),
+          ...(v.moved?.row === 'wait' ? [<Text color={v.moved.text.endsWith('…') ? 'subtle' : 'warning'}>{`  ${v.moved.text}`}</Text>] : []),
+        ]
+      : []
 
     if (!a) {
       return (
@@ -963,6 +1033,7 @@ export const register: Register = on => {
           <Text dimColor>{f.note ?? 'Focus an iTerm2 tab running Claude Code.'}</Text>
           <Text> </Text>
           {sessions}
+          {queue}
         </Box>
       )
     }
@@ -978,7 +1049,7 @@ export const register: Register = on => {
     const progress = a.last_progress ? wrapLines(a.last_progress, Math.max(10, e.props.bodyColumns - 3), 3) : []
     // What the rest of the pane takes, with three rows kept for artifacts.
     const recent = f.recent.slice(0, RECENT_SHOWN)
-    const taken = 12 + (f.configDir === undefined ? 0 : 1) + (f.plugins?.length ? 2 : 0) + objective.length + (big.length ? big.length + 1 : 0) + Math.max(0, progress.length - 1) + (recent.length ? recent.length + 2 : 0)
+    const taken = 12 + (f.queue.length ? Math.min(f.queue.length, QUEUE_SHOWN + 1) + 2 : 0) + (f.configDir === undefined ? 0 : 1) + (f.plugins?.length ? 2 : 0) + objective.length + (big.length ? big.length + 1 : 0) + Math.max(0, progress.length - 1) + (recent.length ? recent.length + 2 : 0)
     // The two lists share what is left: the servers first, the skills at least three lines.
     const width = Math.max(10, e.props.bodyColumns - 1)
     const left = rows - taken - 2 - Math.min(3, f.artifacts.length)
@@ -1164,6 +1235,7 @@ export const register: Register = on => {
         {f.note && <Text color="warning" wrap="truncate-end">({f.note})</Text>}
         <Text> </Text>
         {sessions}
+        {queue}
         {recent.length > 0 && <Text> </Text>}
         {recent.length > 0 && <Text bold>Just used</Text>}
         {recent.map((u, i) => (
