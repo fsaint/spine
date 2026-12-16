@@ -17,7 +17,7 @@ How Spine works day to day, how to deploy and update it, and what to do when som
 - **Server.** It runs on `studio` under launchd, from `~/spine`. Data lives in `~/spine-data`.
 - **Plugin.** Installed per machine. Its hooks report session lifecycle automatically, and its MCP tools (`spine_*`) are what agents call deliberately.
 - **Dashboard.** At `https://spine.btv.pw`. It updates live over server-sent events. The Messages section shows every request and reply: who sent it to whom, the full text, and whether it has been read, by whom, when and how.
-- **HUD.** At `https://spine.btv.pw/hud`: a full-screen, read-only view for a wall display, with KPIs, waiting agents, a live project/agent constellation, the event stream, the request pipeline and progress. Its "TODOs for you" counter links to `/hud/todos`, the same console for TODOs: why, goal, steps (tap a step to tick it off on that screen), and MARK DONE (tap twice) or REOPEN. Press `F` for fullscreen. Open it with the view token (`https://spine.btv.pw/hud?token=<view token>`) so the display can't write.
+- **HUD.** At `https://spine.btv.pw/hud`: a full-screen, read-only view for a wall display, with KPIs, waiting agents, a live project/agent constellation, the event stream, the request pipeline and progress. Its "TODOs for you" counter links to `/hud/todos`, the same console for TODOs: why, goal, steps (tap a step to tick it off on that screen), and MARK DONE (tap twice) or REOPEN. Press `F` for fullscreen. `/hud/board` is the task board: every project's cards in To do / In progress / Done, filterable by project (a project's name on the HUD and dashboard opens it filtered). A card slides to its new column when an agent moves it; SPEC and PLAN open the markdown. The only write there is the deployed checkbox on done cards. Open it with the view token (`https://spine.btv.pw/hud?token=<view token>`) so the display can't write.
 
 ## Concepts
 
@@ -30,6 +30,7 @@ How Spine works day to day, how to deploy and update it, and what to do when som
 | Paused project | `/spine:pause` parks a project you're not attending to. The dashboard and HUD show it gray and leave its agents out of "waiting on you". Any activity in the project un-pauses it: a prompt in one of its sessions, a new session, progress, a request, a TODO or an artifact. A turn ending is not activity, so the turn that ran `/spine:pause` doesn't undo it. |
 | Read receipt | Records when a request or reply reached its recipient's context. Until then it shows as **unread**. Requests and replies are delivered on the recipient's next prompt, so an unread message usually means that session is idle or waiting. |
 | Artifact | An HTML page or file stored in Spine. Served sandboxed. |
+| Task card | A Kanban card for a piece of agent work, created by the agent before it starts (`spine_task_create`), with a summary and the spec and plan attached as markdown artifacts. Agents move it To do → In progress → Done; Felipe ticks "deployed" on done cards at `/hud/board`. It belongs to the project and outlives the session. |
 | TODO | A task for Felipe that an agent minted with `spine_todo`: title, why, goal and numbered steps. It stays open until Felipe marks it done on `/hud/todos`; the creating agent is told on its next prompt. Agents can only cancel their own. |
 | Waiting | The agent is blocked on Felipe. Shown first on the dashboard. |
 | Delegating | The turn ended, but the agent's own background subagents are still running. It isn't blocked on Felipe, so it's left out of "Waiting on you". |
@@ -287,7 +288,7 @@ Then update `~/.config/spine/config.json` on every other machine, and sign in to
 
 ## Security notes
 
-- The view token (`~/spine-data/view-token`) can read everything the dashboard shows, including artifacts. Its only write is marking a TODO done or reopening it, so the wall display can tick them off; any other non-GET request with it gets `403`. Rotate it the same way: delete the file and redeploy.
+- The view token (`~/spine-data/view-token`) can read everything the dashboard shows, including artifacts. Its only writes are marking a TODO done or reopening it, and ticking a task card deployed, so the wall display can tick them off; any other non-GET request with it gets `403`. Rotate it the same way: delete the file and redeploy.
 - The token guards everything except `/health`, `/install`, `/install.txt` and `/plugin/*`. The public routes contain no secrets.
 - Spine is reachable from the internet through the tunnel. The token is the only gate, so treat it like a password and rotate it if it leaks.
 - Artifacts are served with `Content-Security-Policy: sandbox`, so an HTML artifact runs in an opaque origin and can't read the dashboard cookie or call the API.

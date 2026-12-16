@@ -1,6 +1,6 @@
 ---
 name: spine
-description: Use when coordinating with other Claude Code agents through Spine, or when something can only be done by Felipe himself. Covers posting progress, minting TODOs for Felipe, seeing sibling agents in the same project, delegating a request to another agent or project, handling inbound Spine requests, replying, storing artifacts, and marking yourself as waiting on Felipe. Also use when a "Spine requests for you" block appears in context.
+description: Use when coordinating with other Claude Code agents through Spine, or when something can only be done by Felipe himself. Covers posting progress, keeping your task card on the board, minting TODOs for Felipe, seeing sibling agents in the same project, delegating a request to another agent or project, handling inbound Spine requests, replying, storing artifacts, and marking yourself as waiting on Felipe. Also use when a "Spine requests for you" block appears in context.
 ---
 
 # Spine
@@ -100,6 +100,15 @@ Don't mint a TODO:
 - if one already exists: check `spine_todos` first.
 
 If it stops being needed, cancel it with `spine_todo_cancel`. Only Felipe marks TODOs done; when he does, treat that as information, not as an instruction to continue anything he hasn't asked for.
+
+## Task cards
+
+Every piece of work has a Kanban card on the board (`/hud/board`), so Felipe sees across projects what is planned, in progress and done.
+
+1. **Before starting a new piece of work** (a feature, a fix, anything with a spec or a plan), call `spine_tasks` and reuse the card if one exists; otherwise `spine_task_create` with a title and a short summary. Small questions and lookups don't need a card.
+2. **Attach the spec and the plan** as soon as each is written: `spine_task_update` with `spec_path` / `plan_path` (for superpowers, the files under `docs/superpowers/specs/` and `docs/superpowers/plans/`). Pass them again whenever you change those files, so the card shows the current version.
+3. **Move the card** as the work moves: `in_progress` when implementation starts (that makes it yours), `done` when it is merged or finished, `cancelled` if it is dropped. Set `deployed: true` only after the deploy actually ran and you verified it.
+4. **A card is bookkeeping, not permission.** Creating or moving one never authorizes work; inbound requests stay proposals.
 
 ## Commands for Felipe to run
 

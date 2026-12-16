@@ -94,6 +94,19 @@ Tasks for Felipe, minted by agents.
 
 When Felipe changes a TODO, the creator's next `/inbox` delta includes it under `todos`. Events: `todo.created`, `todo.updated`.
 
+## Tasks
+
+Kanban cards for agent work, owned by the project. The spec and plan are artifacts linked by id.
+
+| Method | Path | Body / query | Notes |
+|---|---|---|---|
+| POST | `/tasks` | `{title, summary, status?, spec_artifact_id?, plan_artifact_id?}` | Self route: the card goes in the caller's project, with the caller as `agent_id`. `status` defaults to `todo` |
+| GET | `/tasks` | `?status=todo\|in_progress\|done\|cancelled\|all&project=` | Without `status`, everything but `cancelled`. Newest move first. Each has `project_key`, `project_name`, `project_color`, `agent_name`, `agent_status` |
+| GET | `/tasks/:id` | | One card |
+| PATCH | `/tasks/:id` | `{title?, summary?, status?, spec_artifact_id?, plan_artifact_id?, deployed?}` | With a session: an agent of the card's project (else `403`). Moving to `in_progress` sets `agent_id` and the agent's `current_task`. Without `X-Spine-Session`: Felipe, `deployed` only (else `403`); allowed with the view token |
+
+`deployed: true` needs a `done` card (`400` otherwise); leaving `done` clears it. Linking an artifact sets its `task_id` the first time. Unknown artifact ids are `400`. Events: `task.created`, `task.updated` (`{task_id, title, status, from}`).
+
 ## Artifacts
 
 | Method | Path | Body / query | Notes |

@@ -160,6 +160,8 @@ npm run dev         # server on 127.0.0.1:7700 with reload
 - [docs/API.md](docs/API.md): the HTTP API
 - [docs/superpowers/specs/2026-11-28-tab-usage-sort-design.md](docs/superpowers/specs/2026-11-28-tab-usage-sort-design.md): design for tab usage tracking and `/spine-sort-tabs`
 - [docs/superpowers/plans/2026-11-28-tab-usage-sort.md](docs/superpowers/plans/2026-11-28-tab-usage-sort.md): the implementation plan for it
+- [docs/superpowers/specs/2026-12-16-task-board-design.md](docs/superpowers/specs/2026-12-16-task-board-design.md): design for the task board, a Kanban card for every piece of agent work
+- [docs/superpowers/plans/2026-12-16-task-board.md](docs/superpowers/plans/2026-12-16-task-board.md): implementation plan for the task board
 - [CLAUDE.md](CLAUDE.md): guidance for agents working in this repo
 - [plugin/skills/spine/SKILL.md](plugin/skills/spine/SKILL.md): the skill agents follow when using Spine
 - [plugin/commands/status.md](plugin/commands/status.md), [plugin/commands/inbox.md](plugin/commands/inbox.md), [plugin/commands/send.md](plugin/commands/send.md), [plugin/commands/pause.md](plugin/commands/pause.md): the `/spine:*` commands

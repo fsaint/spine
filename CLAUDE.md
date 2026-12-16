@@ -11,6 +11,8 @@ Every markdown file in this repo is linked here and from the README. Add new doc
 - [docs/API.md](docs/API.md): HTTP API reference
 - [docs/superpowers/specs/2026-11-28-tab-usage-sort-design.md](docs/superpowers/specs/2026-11-28-tab-usage-sort-design.md): design for tab usage tracking and `/spine-sort-tabs`
 - [docs/superpowers/plans/2026-11-28-tab-usage-sort.md](docs/superpowers/plans/2026-11-28-tab-usage-sort.md): implementation plan for tab usage and `/spine-sort-tabs`
+- [docs/superpowers/specs/2026-12-16-task-board-design.md](docs/superpowers/specs/2026-12-16-task-board-design.md): design for the task board, a Kanban card for every piece of agent work
+- [docs/superpowers/plans/2026-12-16-task-board.md](docs/superpowers/plans/2026-12-16-task-board.md): implementation plan for the task board
 - [plugin/skills/spine/SKILL.md](plugin/skills/spine/SKILL.md): the skill agents follow when using Spine (proposals-only rule)
 - [plugin/commands/status.md](plugin/commands/status.md), [plugin/commands/inbox.md](plugin/commands/inbox.md), [plugin/commands/send.md](plugin/commands/send.md), [plugin/commands/pause.md](plugin/commands/pause.md): the `/spine:*` commands
 
