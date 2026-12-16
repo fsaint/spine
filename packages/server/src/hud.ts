@@ -216,6 +216,7 @@ ${HUD_CSS}</style>
     <div><div class="brand" id="brand">SPINE</div><div class="sub">AGENT COORDINATION GRID</div></div>
     <div class="spacer"></div>
     <a class="chip nav" href="/hud/todos">TODOS ▸</a>
+    <a class="chip nav" href="/hud/board">BOARD ▸</a>
     <span class="chip ro">READ&#8209;ONLY</span>
     <span class="chip">HOST <b id="host"></b></span>
     <span class="chip">EVT <b id="evt">0</b></span>
@@ -483,7 +484,9 @@ function drawGraph() {
       s += '</g>';
     }
     const below = p.y >= C - 1, lx = 0, ly = below ? 50 : -42;
-    s += '<text x="' + lx + '" y="' + ly + '" text-anchor="middle" font-size="11" font-weight="600" fill="' + (paused ? '#5d7f95' : tint || '#d8f6ff') + '">' + esc(projectName(pid).slice(0, 26)) + (paused ? ' · PAUSED' : '') + '</text>';
+    // the project's name opens its task board
+    s += '<a href="/hud/board?project=' + encodeURIComponent((state.projects.find((x) => x.id === pid) || {}).key || '') + '"><title>Task board</title>' +
+      '<text x="' + lx + '" y="' + ly + '" text-anchor="middle" font-size="11" font-weight="600" style="cursor:pointer" fill="' + (paused ? '#5d7f95' : tint || '#d8f6ff') + '">' + esc(projectName(pid).slice(0, 26)) + (paused ? ' · PAUSED' : '') + '</text></a>';
     s += '</g>';
   }
   if (!positions.size) s += '<text x="300" y="380" text-anchor="middle" font-size="11" fill="#5d7f95" letter-spacing="3">NO LIVE AGENTS</text>';

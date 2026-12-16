@@ -22,6 +22,7 @@ import { HttpError, type Store } from './store.js';
 import { DASHBOARD_HTML, LOGIN_HTML } from './dashboard.js';
 import { HUD_HTML } from './hud.js';
 import { TODOS_HTML } from './todos.js';
+import { BOARD_HTML } from './board.js';
 import { installHtml, installPrompt } from './install.js';
 
 export interface AppOptions {
@@ -356,6 +357,7 @@ export function createApp(store: Store, opts: AppOptions) {
   app.get('/', (c) => c.html(DASHBOARD_HTML));
   app.get('/hud', (c) => c.html(HUD_HTML));
   app.get('/hud/todos', (c) => c.html(TODOS_HTML));
+  app.get('/hud/board', (c) => c.html(BOARD_HTML));
 
   return app;
 }

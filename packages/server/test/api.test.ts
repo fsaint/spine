@@ -728,4 +728,12 @@ describe('tasks', () => {
     await a.createTask(card);
     expect(store.listProjects().find((p) => p.key === 'github.com/fsaint/spine')!.paused_at).toBeNull();
   });
+
+  it('serves the board page', async () => {
+    const res = await app.request('/hud/board', { headers: { authorization: `Bearer ${TOKEN}`, accept: 'text/html' } });
+    expect(res.status).toBe(200);
+    const html = await res.text();
+    expect(html).toContain('DOMPurify.sanitize');
+    expect(html).toContain("fetch('/tasks");
+  });
 });

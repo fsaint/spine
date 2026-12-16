@@ -69,7 +69,7 @@ export const DASHBOARD_HTML = /* html */ `<!doctype html>
 </style>
 </head>
 <body>
-<header><h1>Spine</h1><span id="live" class="live">connecting…</span><a href="/hud/todos" style="margin-left:auto;font-size:12px">TODOs</a> <a href="/hud" style="font-size:12px">HUD</a></header>
+<header><h1>Spine</h1><span id="live" class="live">connecting…</span><a href="/hud/todos" style="margin-left:auto;font-size:12px">TODOs</a> <a href="/hud/board" style="font-size:12px">Board</a> <a href="/hud" style="font-size:12px">HUD</a></header>
 <main>
   <section id="waiting" class="waiting"><h2>Waiting on you</h2><div id="waiting-list"></div></section>
   <section><h2>Messages <span id="msg-count" class="muted" style="text-transform:none;letter-spacing:0"></span></h2>
@@ -166,6 +166,7 @@ function render() {
   $('projects').innerHTML = byProject.size ? [...byProject.entries()].sort((x, y) => colorFirst(x[0]) - colorFirst(y[0])).map(([pid, agents]) => {
     const p = state.projects.find((x) => x.id === pid) || { display_name: pid, key: '' };
     return '<div class="project' + (p.paused_at ? ' paused' : '') + '"' + stripe(pid) + '><h3>' + swatch(pid) + esc(p.display_name) + ' <span class="mono muted">' + esc(p.key) + '</span>' +
+      ' <a href="/hud/board?project=' + encodeURIComponent(p.key) + '" style="font-size:12px;font-weight:400">board</a>' +
       (p.paused_at ? ' <span class="pill" style="color:var(--idle)" title="Paused ' + ago(p.paused_at) + ' ago; any activity resumes it">paused</span>' : '') + '</h3>' +
       agents.map((a) => '<div class="row"><span class="pill s-' + a.status + '">' + a.status + '</span>' +
         '<span class="name">' + esc(a.session_name || a.id.slice(0, 8)) + '</span>' +

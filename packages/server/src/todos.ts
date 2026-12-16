@@ -79,6 +79,7 @@ ${HUD_CSS}
     <div><div class="brand" id="brand">SPINE</div><div class="sub">OPERATOR TASK QUEUE</div></div>
     <div class="spacer"></div>
     <a class="chip nav" href="/hud">◂ HUD</a>
+    <a class="chip nav" href="/hud/board">BOARD ▸</a>
     <span class="chip">EVT <b id="evt">0</b></span>
     <span class="chip link" id="link">LINKING</span>
     <span class="clock" id="clock">--:--:--</span>
