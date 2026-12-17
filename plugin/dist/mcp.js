@@ -21628,12 +21628,14 @@ var PatchTodoSchema = external_exports.object({ status: external_exports.enum(TO
 var TASK_STATUSES = ["todo", "in_progress", "done", "cancelled"];
 var taskTitle = external_exports.string().trim().min(1).max(200);
 var taskSummary = external_exports.string().trim().min(1).max(2e3);
+var linearIssue = external_exports.string().trim().toUpperCase().regex(/^[A-Z][A-Z0-9]{0,9}-[0-9]+$/, "a Linear issue code such as SPI-42");
 var CreateTaskSchema = external_exports.object({
   title: taskTitle,
   summary: taskSummary,
   status: external_exports.enum(TASK_STATUSES).optional(),
   spec_artifact_id: external_exports.string().nullish(),
-  plan_artifact_id: external_exports.string().nullish()
+  plan_artifact_id: external_exports.string().nullish(),
+  linear_issue: linearIssue.nullish()
 });
 var PatchTaskSchema = external_exports.object({
   title: taskTitle.optional(),
@@ -21641,7 +21643,8 @@ var PatchTaskSchema = external_exports.object({
   status: external_exports.enum(TASK_STATUSES).optional(),
   spec_artifact_id: external_exports.string().nullish(),
   plan_artifact_id: external_exports.string().nullish(),
-  deployed: external_exports.boolean().optional()
+  deployed: external_exports.boolean().optional(),
+  linear_issue: linearIssue.nullish()
 });
 var CreateArtifactJsonSchema = external_exports.object({
   name: external_exports.string().min(1),
@@ -22055,10 +22058,11 @@ server.tool(
     summary: external_exports.string().describe("A few lines: what it is and why, for Felipe scanning the board"),
     status: external_exports.enum(["todo", "in_progress"]).optional().describe("Default todo; in_progress if you are starting now"),
     spec_path: external_exports.string().optional().describe("Local markdown file with the spec, e.g. docs/superpowers/specs/....md"),
-    plan_path: external_exports.string().optional().describe("Local markdown file with the development plan")
+    plan_path: external_exports.string().optional().describe("Local markdown file with the development plan"),
+    linear_issue: external_exports.string().optional().describe("The Linear issue this work tracks, by its code, e.g. LL-12313 (not a URL)")
   },
-  ({ title, summary, status, spec_path, plan_path }) => run(async (c) => {
-    const { task } = await c.createTask({ title, summary, status, ...await uploadDocs(c, { spec_path, plan_path }) });
+  ({ title, summary, status, spec_path, plan_path, linear_issue }) => run(async (c) => {
+    const { task } = await c.createTask({ title, summary, status, linear_issue, ...await uploadDocs(c, { spec_path, plan_path }) });
     return { task, board_url: boardUrl(c, task.project_key) };
   })
 );
@@ -22072,7 +22076,8 @@ server.tool(
     summary: external_exports.string().optional(),
     spec_path: external_exports.string().optional(),
     plan_path: external_exports.string().optional(),
-    deployed: external_exports.boolean().optional()
+    deployed: external_exports.boolean().optional(),
+    linear_issue: external_exports.string().nullable().optional().describe("Linear issue code, e.g. LL-12313; null clears it")
   },
   ({ id, spec_path, plan_path, ...patch }) => run(async (c) => (await c.updateTask(id, { ...patch, ...await uploadDocs(c, { spec_path, plan_path }) })).task)
 );

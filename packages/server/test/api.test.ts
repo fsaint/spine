@@ -741,4 +741,16 @@ describe('tasks', () => {
     expect(csp).toContain("connect-src 'self'");
     expect(csp).toContain("script-src 'unsafe-inline'");
   });
+
+  it('keeps an optional Linear issue code, set by agents only', async () => {
+    const a = await agent('a1');
+    const { task: t } = await a.createTask({ ...card, linear_issue: 'spi-42' });
+    expect(t.linear_issue).toBe('SPI-42');
+    expect((await a.createTask(card)).task.linear_issue).toBeNull();
+    await expect(a.createTask({ ...card, linear_issue: 'https://linear.app/x/issue/SPI-42' })).rejects.toMatchObject({ status: 400 });
+    await expect(a.createTask({ ...card, linear_issue: 'SPI42' })).rejects.toMatchObject({ status: 400 });
+    expect((await a.updateTask(t.id, { linear_issue: 'LL-12313' })).task.linear_issue).toBe('LL-12313');
+    expect((await view('PATCH', `/tasks/${t.id}`, '{"linear_issue":"X-1"}')).status).toBe(403);
+    expect((await a.updateTask(t.id, { linear_issue: null })).task.linear_issue).toBeNull();
+  });
 });

@@ -63,6 +63,7 @@ ${HUD_CSS}
   .tcard .meta { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; color: var(--dim); font-size: 11px; }
   .tcard .who::before { content: '●'; margin-right: 4px; color: var(--faint); }
   .tcard .who.on::before { color: var(--green); text-shadow: 0 0 6px var(--green); }
+  .tcard .ln { font: 600 10px var(--mono); letter-spacing: 0.08em; color: var(--mag); border: 1px solid rgba(255, 43, 214, 0.5); padding: 1px 6px; }
   .tcard .docs { display: flex; gap: 6px; margin-left: auto; }
   .tcard .docs button { font: 700 9px var(--display); letter-spacing: 0.2em; padding: 4px 8px; background: transparent; color: var(--cyan);
     border: 1px solid var(--line-hi); cursor: pointer; }
@@ -165,7 +166,7 @@ function inner(t) {
     '<div class="ti">' + esc(t.title) + '</div>' +
     '<div class="su">' + esc(t.summary) + '</div>' +
     '<div class="meta"><span class="who' + (online ? ' on' : '') + '">' + esc(t.agent_name || (t.agent_id || '').slice(0, 8) || 'nobody') + '</span>' +
-    '<span>' + ago(t.status_changed_at) + '</span>' + dep + '<span class="docs">' + docs + '</span></div>';
+    '<span>' + ago(t.status_changed_at) + '</span>' + (t.linear_issue ? '<span class="ln" title="Linear issue">' + esc(t.linear_issue) + '</span>' : '') + dep + '<span class="docs">' + docs + '</span></div>';
 }
 
 function cardEl(t) {

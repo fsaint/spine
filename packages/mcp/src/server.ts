@@ -220,10 +220,11 @@ server.tool(
     status: z.enum(['todo', 'in_progress']).optional().describe('Default todo; in_progress if you are starting now'),
     spec_path: z.string().optional().describe('Local markdown file with the spec, e.g. docs/superpowers/specs/....md'),
     plan_path: z.string().optional().describe('Local markdown file with the development plan'),
+    linear_issue: z.string().optional().describe('The Linear issue this work tracks, by its code, e.g. LL-12313 (not a URL)'),
   },
-  ({ title, summary, status, spec_path, plan_path }) =>
+  ({ title, summary, status, spec_path, plan_path, linear_issue }) =>
     run(async (c) => {
-      const { task } = await c.createTask({ title, summary, status, ...(await uploadDocs(c, { spec_path, plan_path })) });
+      const { task } = await c.createTask({ title, summary, status, linear_issue, ...(await uploadDocs(c, { spec_path, plan_path })) });
       return { task, board_url: boardUrl(c, task.project_key) };
     }),
 );
@@ -241,6 +242,7 @@ server.tool(
     spec_path: z.string().optional(),
     plan_path: z.string().optional(),
     deployed: z.boolean().optional(),
+    linear_issue: z.string().nullable().optional().describe('Linear issue code, e.g. LL-12313; null clears it'),
   },
   ({ id, spec_path, plan_path, ...patch }) =>
     run(async (c) => (await c.updateTask(id, { ...patch, ...(await uploadDocs(c, { spec_path, plan_path })) })).task),

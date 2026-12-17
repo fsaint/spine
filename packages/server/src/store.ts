@@ -807,11 +807,11 @@ export class Store {
       this.db
         .prepare(
           `INSERT INTO tasks (id, project_id, title, summary, status, agent_id, created_by, spec_artifact_id, plan_artifact_id,
-             created_at, updated_at, status_changed_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             linear_issue, created_at, updated_at, status_changed_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(id, me.project_id, body.title, body.summary, status, agentId, agentId,
-          body.spec_artifact_id ?? null, body.plan_artifact_id ?? null, t, t, t);
+          body.spec_artifact_id ?? null, body.plan_artifact_id ?? null, body.linear_issue ?? null, t, t, t);
       this.linkArtifacts(id, [body.spec_artifact_id, body.plan_artifact_id]);
       if (status === 'in_progress') this.takeTask(agentId, me.project_id, body.title);
       this.emit('task.created', me.project_id, agentId, { task_id: id, title: body.title, status, from: null });
@@ -862,6 +862,7 @@ export class Store {
       summary: patch.summary ?? task.summary,
       spec_artifact_id: patch.spec_artifact_id !== undefined ? patch.spec_artifact_id : task.spec_artifact_id,
       plan_artifact_id: patch.plan_artifact_id !== undefined ? patch.plan_artifact_id : task.plan_artifact_id,
+      linear_issue: patch.linear_issue !== undefined ? patch.linear_issue : task.linear_issue,
     };
     const takes = !!agentId && patch.status === 'in_progress' && (task.status !== 'in_progress' || task.agent_id !== agentId);
     const changed =
@@ -874,9 +875,10 @@ export class Store {
       this.db
         .prepare(
           `UPDATE tasks SET title = ?, summary = ?, status = ?, agent_id = ?, spec_artifact_id = ?, plan_artifact_id = ?,
-             deployed = ?, deployed_by = ?, updated_at = ?, status_changed_at = ? WHERE id = ?`,
+             linear_issue = ?, deployed = ?, deployed_by = ?, updated_at = ?, status_changed_at = ? WHERE id = ?`,
         )
         .run(next.title, next.summary, status, takes ? agentId : task.agent_id, next.spec_artifact_id, next.plan_artifact_id,
+          next.linear_issue ?? null,
           deployed ? 1 : 0, deployed === task.deployed ? task.deployed_by : deployed ? (agentId ?? 'human') : null,
           t, status !== task.status ? t : task.status_changed_at, id);
       this.linkArtifacts(id, [next.spec_artifact_id, next.plan_artifact_id]);

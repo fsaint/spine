@@ -171,6 +171,10 @@ const MIGRATIONS: string[] = [
   CREATE INDEX tasks_project ON tasks(project_id, status_changed_at);
   ALTER TABLE artifacts ADD COLUMN task_id TEXT;
   `,
+  `
+  -- The Linear issue a task card tracks, by code (e.g. SPI-42). Set by agents only.
+  ALTER TABLE tasks ADD COLUMN linear_issue TEXT;
+  `,
 ];
 
 export function openDb(path: string): DB {

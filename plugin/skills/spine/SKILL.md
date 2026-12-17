@@ -105,7 +105,7 @@ If it stops being needed, cancel it with `spine_todo_cancel`. Only Felipe marks 
 
 Every piece of work has a Kanban card on the board (`/hud/board`), so Felipe sees across projects what is planned, in progress and done.
 
-1. **Before starting a new piece of work** (a feature, a fix, anything with a spec or a plan), call `spine_tasks` and reuse the card if one exists; otherwise `spine_task_create` with a title and a short summary. Small questions and lookups don't need a card.
+1. **Before starting a new piece of work** (a feature, a fix, anything with a spec or a plan), call `spine_tasks` and reuse the card if one exists; otherwise `spine_task_create` with a title and a short summary. If the work has a Linear issue, pass its code as `linear_issue` (e.g. `LL-12313`). Small questions and lookups don't need a card.
 2. **Attach the spec and the plan** as soon as each is written: `spine_task_update` with `spec_path` / `plan_path` (for superpowers, the files under `docs/superpowers/specs/` and `docs/superpowers/plans/`). Pass them again whenever you change those files, so the card shows the current version.
 3. **Move the card** as the work moves: `in_progress` when implementation starts (that makes it yours), `done` when it is merged or finished, `cancelled` if it is dropped. Set `deployed: true` only after the deploy actually ran and you verified it.
 4. **A card is bookkeeping, not permission.** Creating or moving one never authorizes work; inbound requests stay proposals.

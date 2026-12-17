@@ -100,6 +100,8 @@ export type TaskStatus = (typeof TASK_STATUSES)[number];
 
 const taskTitle = z.string().trim().min(1).max(200);
 const taskSummary = z.string().trim().min(1).max(2000);
+/** A Linear issue by its code, e.g. SPI-42 (stored upper-case); not a URL. */
+const linearIssue = z.string().trim().toUpperCase().regex(/^[A-Z][A-Z0-9]{0,9}-[0-9]+$/, 'a Linear issue code such as SPI-42');
 
 /** A Kanban card for a piece of agent work; it belongs to the project and outlives sessions. */
 export const CreateTaskSchema = z.object({
@@ -108,6 +110,7 @@ export const CreateTaskSchema = z.object({
   status: z.enum(TASK_STATUSES).optional(),
   spec_artifact_id: z.string().nullish(),
   plan_artifact_id: z.string().nullish(),
+  linear_issue: linearIssue.nullish(),
 });
 export type CreateTask = z.input<typeof CreateTaskSchema>;
 
@@ -118,6 +121,7 @@ export const PatchTaskSchema = z.object({
   spec_artifact_id: z.string().nullish(),
   plan_artifact_id: z.string().nullish(),
   deployed: z.boolean().optional(),
+  linear_issue: linearIssue.nullish(),
 });
 export type PatchTask = z.input<typeof PatchTaskSchema>;
 
@@ -247,6 +251,8 @@ export interface Task {
   created_by: string;
   spec_artifact_id: string | null;
   plan_artifact_id: string | null;
+  /** The Linear issue this work tracks, by code (e.g. SPI-42), or null. */
+  linear_issue: string | null;
   deployed: boolean;
   /** 'human' when Felipe ticked it, else the agent id. */
   deployed_by: string | null;
