@@ -179,6 +179,12 @@ const MIGRATIONS: string[] = [
   -- A step inside in_progress set by the agent: 'validation', or NULL.
   ALTER TABLE tasks ADD COLUMN phase TEXT;
   `,
+  `
+  -- When deployed was ticked (a done, deployed card leaves the board 24 h later), and
+  -- when Felipe dismissed a done card with the X. Moving the card again clears both.
+  ALTER TABLE tasks ADD COLUMN deployed_at TEXT;
+  ALTER TABLE tasks ADD COLUMN archived_at TEXT;
+  `,
 ];
 
 export function openDb(path: string): DB {

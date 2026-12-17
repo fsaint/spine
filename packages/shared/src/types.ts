@@ -124,6 +124,8 @@ export const PatchTaskSchema = z.object({
   spec_artifact_id: z.string().nullish(),
   plan_artifact_id: z.string().nullish(),
   deployed: z.boolean().optional(),
+  /** Felipe's X on a done card: off the board, until an agent moves the card again. */
+  archived: z.boolean().optional(),
   linear_issue: linearIssue.nullish(),
   phase: z.enum(TASK_PHASES).nullish(),
 });
@@ -262,6 +264,10 @@ export interface Task {
   deployed: boolean;
   /** 'human' when Felipe ticked it, else the agent id. */
   deployed_by: string | null;
+  /** When deployed was ticked; a done and deployed card leaves the board 24 h later. */
+  deployed_at: string | null;
+  /** When Felipe dismissed the done card with the X; null when on the board. */
+  archived_at: string | null;
   created_at: string;
   updated_at: string;
   status_changed_at: string;

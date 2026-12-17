@@ -57,6 +57,11 @@ ${HUD_CSS}
 
   .tcard { position: relative; padding: 10px 12px; border: 1px solid var(--line); border-left: 3px solid var(--pc, var(--line-hi));
     background: rgba(0, 0, 0, 0.35); display: grid; gap: 6px; will-change: transform; }
+  .tcard .x { position: absolute; top: 6px; right: 6px; width: 22px; height: 22px; padding: 0; font: 700 13px/1 var(--mono); cursor: pointer;
+    color: var(--dim); background: transparent; border: 1px solid transparent; }
+  .tcard .x:hover { color: var(--red); border-color: var(--red); background: rgba(255, 59, 92, 0.1); }
+  .tcard.gone { animation: gone 0.45s ease-in forwards; pointer-events: none; }
+  @keyframes gone { to { opacity: 0; transform: scale(0.94) translateX(14px); } }
   .tcard .pj { justify-self: start; font: 700 9px var(--display); letter-spacing: 0.18em; padding: 2px 7px; color: var(--bg); background: var(--pc, var(--cyan)); }
   .tcard .ti { font: 700 14px/1.3 var(--display); letter-spacing: 0.03em; color: #fff; overflow-wrap: anywhere; }
   .tcard .su { color: var(--ink); white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -187,7 +192,8 @@ function inner(t) {
   const dep = t.status === 'done'
     ? '<label class="dep' + (t.deployed ? ' on' : '') + '"><input type="checkbox" data-dep="' + esc(t.id) + '"' + (t.deployed ? ' checked' : '') + '>DEPLOYED</label>'
     : '';
-  return '<span class="pj">' + esc(t.project_name) + '</span>' +
+  const x = t.status === 'done' ? '<button class="x" data-dismiss="' + esc(t.id) + '" title="Remove from the board">✕</button>' : '';
+  return x + '<span class="pj">' + esc(t.project_name) + '</span>' +
     '<div class="ti">' + esc(t.title) + '</div>' + stateLine(t) +
     '<div class="su">' + esc(t.summary) + '</div>' +
     '<div class="meta"><span class="who' + (online ? ' on' : '') + '">' + esc(t.agent_name || (t.agent_id || '').slice(0, 8) || 'nobody') + '</span>' +
@@ -307,6 +313,24 @@ async function openDoc(id, label) {
     $('doc-md').innerHTML = '<div class="empty">COULD NOT LOAD: ' + esc(err.message) + '</div>';
   }
 }
+// Felipe's X on a done card: it leaves the board until an agent moves it again.
+async function dismiss(id, btn) {
+  btn.disabled = true;
+  const el = els.get(id);
+  try {
+    const res = await fetch('/tasks/' + encodeURIComponent(id), {
+      method: 'PATCH', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ archived: true }),
+    });
+    if (res.status === 401) { location.href = location.pathname + location.search; return; }
+    if (!res.ok) { const b = await res.json().catch(() => ({})); throw new Error(b.error || ('HTTP ' + res.status)); }
+    if (el) el.classList.add('gone');
+    setTimeout(refresh, 450);
+  } catch (err) {
+    btn.disabled = false;
+    toast('Could not remove: ' + err.message);
+  }
+}
+
 function closeDoc() { $('doc').classList.remove('on'); }
 
 document.addEventListener('click', (e) => {
@@ -321,6 +345,8 @@ document.addEventListener('click', (e) => {
   if (e.target.closest('[data-more]')) { showAllDone = !showAllDone; quiet = true; render(); return; }
   const d = e.target.closest('[data-doc]');
   if (d) { openDoc(d.dataset.doc, d.dataset.label); return; }
+  const x = e.target.closest('[data-dismiss]');
+  if (x) { dismiss(x.dataset.dismiss, x); return; }
   if (e.target.closest('#doc-x')) closeDoc();
 });
 document.addEventListener('change', (e) => {
@@ -362,7 +388,7 @@ function connect() {
 setInterval(() => { $('clock').innerHTML = digits(hms(new Date())); }, 1000);
 $('clock').innerHTML = digits(hms(new Date()));
 refresh().then(connect);
-setInterval(() => { quiet = true; render(); }, 60000);
+setInterval(() => { quiet = true; refresh(); }, 60000);
 </script>
 </body>
 </html>`;

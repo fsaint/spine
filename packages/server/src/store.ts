@@ -48,6 +48,8 @@ const TERMINAL_SQL = TERMINAL_REQUEST_STATUSES.map((s) => `'${s}'`).join(',');
 const TODO_VIEW_SQL = `
   SELECT t.*, a.session_name AS agent_name, p.display_name AS project_name
   FROM todos t JOIN agents a ON a.id = t.agent_id JOIN projects p ON p.id = t.project_id`;
+/** How long a done and deployed card stays on the board. */
+const DEPLOYED_SHOWN_MS = 24 * 3600 * 1000;
 const TASK_VIEW_SQL = `
   SELECT t.*, p.key AS project_key, p.display_name AS project_name, p.color AS project_color,
     a.session_name AS agent_name, a.status AS agent_status, a.waiting_reason AS agent_waiting_reason
@@ -825,11 +827,17 @@ export class Store {
     return { ...r, deployed: !!r.deployed };
   }
 
-  /** Newest move first. Cancelled cards only with status 'cancelled' or 'all'. */
+  /**
+   * Newest move first. Without a status: the board's view, so no cancelled cards, none Felipe
+   * dismissed, and no done-and-deployed card deployed more than 24 h ago. 'all' shows everything.
+   */
   listTasks(opts: { status?: string; project?: string } = {}): TaskView[] {
     const where: string[] = [];
     const args: unknown[] = [];
-    if (!opts.status) where.push(`t.status != 'cancelled'`);
+    if (!opts.status) {
+      where.push(`t.status != 'cancelled'`, 't.archived_at IS NULL', `NOT (t.status = 'done' AND t.deployed = 1 AND t.deployed_at < ?)`);
+      args.push(new Date(Date.now() - DEPLOYED_SHOWN_MS).toISOString());
+    }
     else if (opts.status !== 'all') (where.push('t.status = ?'), args.push(opts.status));
     if (opts.project) (where.push('t.project_id = ?'), args.push(this.resolveProject(opts.project).id));
     return (
@@ -849,14 +857,17 @@ export class Store {
     if (agentId) {
       const me = this.requireAgent(agentId);
       if (me.project_id !== task.project_id) throw new HttpError(403, `task ${id} belongs to ${task.project_key}; only its project's agents can change it`);
-    } else if (keys.some((k) => k !== 'deployed')) {
-      throw new HttpError(403, 'from the web only deployed can change; agents move cards');
+    } else if (keys.some((k) => k !== 'deployed' && k !== 'archived')) {
+      throw new HttpError(403, 'from the web only deployed and archived can change; agents move cards');
     }
     for (const k of ['spec_artifact_id', 'plan_artifact_id'] as const) if (patch[k]) this.requireArtifact(patch[k]!);
     const status = patch.status ?? task.status;
     let deployed = patch.deployed ?? task.deployed;
     if (patch.deployed && status !== 'done') throw new HttpError(400, 'only a done card can be deployed');
     if (patch.phase && status !== 'in_progress') throw new HttpError(400, 'only an in-progress card can be in validation');
+    if (patch.archived && status !== 'done') throw new HttpError(400, 'only a done card can be dismissed');
+    // moving the card clears a dismissal, so it shows again
+    const archived = status !== task.status ? false : patch.archived ?? !!task.archived_at;
     if (status !== 'done') deployed = false;
     const next = {
       title: patch.title ?? task.title,
@@ -868,7 +879,7 @@ export class Store {
     };
     const takes = !!agentId && patch.status === 'in_progress' && (task.status !== 'in_progress' || task.agent_id !== agentId);
     const changed =
-      takes || status !== task.status || deployed !== task.deployed ||
+      takes || status !== task.status || deployed !== task.deployed || archived !== !!task.archived_at ||
       (Object.keys(next) as (keyof typeof next)[]).some((k) => next[k] !== task[k]);
     if (!changed) return task;
     return this.db.transaction(() => {
@@ -877,15 +888,17 @@ export class Store {
       this.db
         .prepare(
           `UPDATE tasks SET title = ?, summary = ?, status = ?, agent_id = ?, spec_artifact_id = ?, plan_artifact_id = ?,
-             linear_issue = ?, phase = ?, deployed = ?, deployed_by = ?, updated_at = ?, status_changed_at = ? WHERE id = ?`,
+             linear_issue = ?, phase = ?, deployed = ?, deployed_by = ?, deployed_at = ?, archived_at = ?, updated_at = ?, status_changed_at = ? WHERE id = ?`,
         )
         .run(next.title, next.summary, status, takes ? agentId : task.agent_id, next.spec_artifact_id, next.plan_artifact_id,
           next.linear_issue ?? null, next.phase ?? null,
           deployed ? 1 : 0, deployed === task.deployed ? task.deployed_by : deployed ? (agentId ?? 'human') : null,
+          deployed === task.deployed ? task.deployed_at : deployed ? t : null,
+          archived === !!task.archived_at ? task.archived_at : archived ? t : null,
           t, status !== task.status ? t : task.status_changed_at, id);
       this.linkArtifacts(id, [next.spec_artifact_id, next.plan_artifact_id]);
       if (takes) this.takeTask(agentId!, task.project_id, next.title);
-      this.emit('task.updated', task.project_id, agentId, { task_id: id, title: next.title, status, from: task.status, deployed, phase: next.phase ?? null });
+      this.emit('task.updated', task.project_id, agentId, { task_id: id, title: next.title, status, from: task.status, deployed, archived, phase: next.phase ?? null });
       return this.getTask(id);
     })();
   }
