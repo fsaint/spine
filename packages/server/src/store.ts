@@ -50,7 +50,7 @@ const TODO_VIEW_SQL = `
   FROM todos t JOIN agents a ON a.id = t.agent_id JOIN projects p ON p.id = t.project_id`;
 const TASK_VIEW_SQL = `
   SELECT t.*, p.key AS project_key, p.display_name AS project_name, p.color AS project_color,
-    a.session_name AS agent_name, a.status AS agent_status
+    a.session_name AS agent_name, a.status AS agent_status, a.waiting_reason AS agent_waiting_reason
   FROM tasks t JOIN projects p ON p.id = t.project_id LEFT JOIN agents a ON a.id = t.agent_id`;
 const AGENT_VIEW_SQL = `
   SELECT a.*, p.key AS project_key, p.display_name AS project_name,
@@ -856,6 +856,7 @@ export class Store {
     const status = patch.status ?? task.status;
     let deployed = patch.deployed ?? task.deployed;
     if (patch.deployed && status !== 'done') throw new HttpError(400, 'only a done card can be deployed');
+    if (patch.phase && status !== 'in_progress') throw new HttpError(400, 'only an in-progress card can be in validation');
     if (status !== 'done') deployed = false;
     const next = {
       title: patch.title ?? task.title,
@@ -863,6 +864,7 @@ export class Store {
       spec_artifact_id: patch.spec_artifact_id !== undefined ? patch.spec_artifact_id : task.spec_artifact_id,
       plan_artifact_id: patch.plan_artifact_id !== undefined ? patch.plan_artifact_id : task.plan_artifact_id,
       linear_issue: patch.linear_issue !== undefined ? patch.linear_issue : task.linear_issue,
+      phase: status !== 'in_progress' ? null : patch.phase !== undefined ? patch.phase : task.phase,
     };
     const takes = !!agentId && patch.status === 'in_progress' && (task.status !== 'in_progress' || task.agent_id !== agentId);
     const changed =
@@ -875,15 +877,15 @@ export class Store {
       this.db
         .prepare(
           `UPDATE tasks SET title = ?, summary = ?, status = ?, agent_id = ?, spec_artifact_id = ?, plan_artifact_id = ?,
-             linear_issue = ?, deployed = ?, deployed_by = ?, updated_at = ?, status_changed_at = ? WHERE id = ?`,
+             linear_issue = ?, phase = ?, deployed = ?, deployed_by = ?, updated_at = ?, status_changed_at = ? WHERE id = ?`,
         )
         .run(next.title, next.summary, status, takes ? agentId : task.agent_id, next.spec_artifact_id, next.plan_artifact_id,
-          next.linear_issue ?? null,
+          next.linear_issue ?? null, next.phase ?? null,
           deployed ? 1 : 0, deployed === task.deployed ? task.deployed_by : deployed ? (agentId ?? 'human') : null,
           t, status !== task.status ? t : task.status_changed_at, id);
       this.linkArtifacts(id, [next.spec_artifact_id, next.plan_artifact_id]);
       if (takes) this.takeTask(agentId!, task.project_id, next.title);
-      this.emit('task.updated', task.project_id, agentId, { task_id: id, title: next.title, status, from: task.status, deployed });
+      this.emit('task.updated', task.project_id, agentId, { task_id: id, title: next.title, status, from: task.status, deployed, phase: next.phase ?? null });
       return this.getTask(id);
     })();
   }

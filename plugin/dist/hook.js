@@ -4115,6 +4115,7 @@ var CreateTodoSchema = external_exports.object({
 });
 var PatchTodoSchema = external_exports.object({ status: external_exports.enum(TODO_STATUSES) });
 var TASK_STATUSES = ["todo", "in_progress", "done", "cancelled"];
+var TASK_PHASES = ["validation"];
 var taskTitle = external_exports.string().trim().min(1).max(200);
 var taskSummary = external_exports.string().trim().min(1).max(2e3);
 var linearIssue = external_exports.string().trim().toUpperCase().regex(/^[A-Z][A-Z0-9]{0,9}-[0-9]+$/, "a Linear issue code such as SPI-42");
@@ -4133,7 +4134,8 @@ var PatchTaskSchema = external_exports.object({
   spec_artifact_id: external_exports.string().nullish(),
   plan_artifact_id: external_exports.string().nullish(),
   deployed: external_exports.boolean().optional(),
-  linear_issue: linearIssue.nullish()
+  linear_issue: linearIssue.nullish(),
+  phase: external_exports.enum(TASK_PHASES).nullish()
 });
 var CreateArtifactJsonSchema = external_exports.object({
   name: external_exports.string().min(1),

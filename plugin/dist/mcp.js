@@ -21626,6 +21626,7 @@ var CreateTodoSchema = external_exports.object({
 });
 var PatchTodoSchema = external_exports.object({ status: external_exports.enum(TODO_STATUSES) });
 var TASK_STATUSES = ["todo", "in_progress", "done", "cancelled"];
+var TASK_PHASES = ["validation"];
 var taskTitle = external_exports.string().trim().min(1).max(200);
 var taskSummary = external_exports.string().trim().min(1).max(2e3);
 var linearIssue = external_exports.string().trim().toUpperCase().regex(/^[A-Z][A-Z0-9]{0,9}-[0-9]+$/, "a Linear issue code such as SPI-42");
@@ -21644,7 +21645,8 @@ var PatchTaskSchema = external_exports.object({
   spec_artifact_id: external_exports.string().nullish(),
   plan_artifact_id: external_exports.string().nullish(),
   deployed: external_exports.boolean().optional(),
-  linear_issue: linearIssue.nullish()
+  linear_issue: linearIssue.nullish(),
+  phase: external_exports.enum(TASK_PHASES).nullish()
 });
 var CreateArtifactJsonSchema = external_exports.object({
   name: external_exports.string().min(1),
@@ -22068,7 +22070,7 @@ server.tool(
 );
 server.tool(
   "spine_task_update",
-  "Update one of your project's task cards. Move it: in_progress when implementation starts (that makes it yours), done when merged or finished, cancelled if dropped. Set deployed: true only after the deploy actually ran and was verified. Pass spec_path / plan_path again after editing those files so the card shows the new version.",
+  `Update one of your project's task cards. Move it: in_progress when implementation starts (that makes it yours), done when merged or finished, cancelled if dropped. While in_progress, set phase: "validation" when the work is built and being validated (phase: null to go back to working); leaving in_progress clears it. Set deployed: true only after the deploy actually ran and was verified. Pass spec_path / plan_path again after editing those files so the card shows the new version.`,
   {
     id: external_exports.string(),
     status: external_exports.enum(TASK_STATUSES).optional(),
@@ -22077,7 +22079,8 @@ server.tool(
     spec_path: external_exports.string().optional(),
     plan_path: external_exports.string().optional(),
     deployed: external_exports.boolean().optional(),
-    linear_issue: external_exports.string().nullable().optional().describe("Linear issue code, e.g. LL-12313; null clears it")
+    linear_issue: external_exports.string().nullable().optional().describe("Linear issue code, e.g. LL-12313; null clears it"),
+    phase: external_exports.enum(["validation"]).nullable().optional().describe("validation while the built work is being validated; null for working")
   },
   ({ id, spec_path, plan_path, ...patch }) => run(async (c) => (await c.updateTask(id, { ...patch, ...await uploadDocs(c, { spec_path, plan_path }) })).task)
 );

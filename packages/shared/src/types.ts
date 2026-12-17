@@ -97,6 +97,9 @@ export const PatchTodoSchema = z.object({ status: z.enum(TODO_STATUSES) });
 
 export const TASK_STATUSES = ['todo', 'in_progress', 'done', 'cancelled'] as const;
 export type TaskStatus = (typeof TASK_STATUSES)[number];
+/** A step inside in_progress that the agent sets explicitly; working and waiting come from the agent's own status. */
+export const TASK_PHASES = ['validation'] as const;
+export type TaskPhase = (typeof TASK_PHASES)[number];
 
 const taskTitle = z.string().trim().min(1).max(200);
 const taskSummary = z.string().trim().min(1).max(2000);
@@ -122,6 +125,7 @@ export const PatchTaskSchema = z.object({
   plan_artifact_id: z.string().nullish(),
   deployed: z.boolean().optional(),
   linear_issue: linearIssue.nullish(),
+  phase: z.enum(TASK_PHASES).nullish(),
 });
 export type PatchTask = z.input<typeof PatchTaskSchema>;
 
@@ -253,6 +257,8 @@ export interface Task {
   plan_artifact_id: string | null;
   /** The Linear issue this work tracks, by code (e.g. SPI-42), or null. */
   linear_issue: string | null;
+  /** 'validation' while the in-progress work is being validated, else null. Cleared when the card leaves in_progress. */
+  phase: TaskPhase | null;
   deployed: boolean;
   /** 'human' when Felipe ticked it, else the agent id. */
   deployed_by: string | null;
@@ -267,6 +273,8 @@ export interface TaskView extends Task {
   project_color: string | null;
   agent_name: string | null;
   agent_status: AgentStatus | null;
+  /** Why the agent is waiting on Felipe, when agent_status is 'waiting'. */
+  agent_waiting_reason: string | null;
 }
 
 export interface SpineEvent {

@@ -232,7 +232,8 @@ server.tool(
 server.tool(
   'spine_task_update',
   'Update one of your project\'s task cards. Move it: in_progress when implementation starts (that makes it yours), ' +
-    'done when merged or finished, cancelled if dropped. Set deployed: true only after the deploy actually ran and was verified. ' +
+    'done when merged or finished, cancelled if dropped. While in_progress, set phase: "validation" when the work is built and being validated ' +
+    '(phase: null to go back to working); leaving in_progress clears it. Set deployed: true only after the deploy actually ran and was verified. ' +
     'Pass spec_path / plan_path again after editing those files so the card shows the new version.',
   {
     id: z.string(),
@@ -243,6 +244,7 @@ server.tool(
     plan_path: z.string().optional(),
     deployed: z.boolean().optional(),
     linear_issue: z.string().nullable().optional().describe('Linear issue code, e.g. LL-12313; null clears it'),
+    phase: z.enum(['validation']).nullable().optional().describe('validation while the built work is being validated; null for working'),
   },
   ({ id, spec_path, plan_path, ...patch }) =>
     run(async (c) => (await c.updateTask(id, { ...patch, ...(await uploadDocs(c, { spec_path, plan_path })) })).task),

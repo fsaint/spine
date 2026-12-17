@@ -103,9 +103,9 @@ Kanban cards for agent work, owned by the project. The spec and plan are artifac
 | POST | `/tasks` | `{title, summary, status?, spec_artifact_id?, plan_artifact_id?, linear_issue?}` | Self route: the card goes in the caller's project, with the caller as `agent_id`. `status` defaults to `todo` |
 | GET | `/tasks` | `?status=todo\|in_progress\|done\|cancelled\|all&project=` | Without `status`, everything but `cancelled`. Newest move first. Each has `project_key`, `project_name`, `project_color`, `agent_name`, `agent_status` |
 | GET | `/tasks/:id` | | One card |
-| PATCH | `/tasks/:id` | `{title?, summary?, status?, spec_artifact_id?, plan_artifact_id?, deployed?, linear_issue?}` | With a session: an agent of the card's project (else `403`). Moving to `in_progress` sets `agent_id` and the agent's `current_task`. Without `X-Spine-Session`: Felipe, `deployed` only (else `403`); allowed with the view token |
+| PATCH | `/tasks/:id` | `{title?, summary?, status?, spec_artifact_id?, plan_artifact_id?, deployed?, linear_issue?, phase?}` | With a session: an agent of the card's project (else `403`). Moving to `in_progress` sets `agent_id` and the agent's `current_task`. Without `X-Spine-Session`: Felipe, `deployed` only (else `403`); allowed with the view token |
 
-`deployed: true` needs a `done` card (`400` otherwise); leaving `done` clears it. `linear_issue` is a Linear issue code such as `LL-12313` (stored upper-case, not a URL; `null` clears it); only agents set it. Linking an artifact sets its `task_id` the first time. Unknown artifact ids are `400`. Events: `task.created`, `task.updated` (`{task_id, title, status, from}`).
+`deployed: true` needs a `done` card (`400` otherwise); leaving `done` clears it. `phase` is `"validation"` or `null`, only on an `in_progress` card (`400` otherwise), and leaving `in_progress` clears it; each card also carries `agent_waiting_reason`. The board shows in-progress cards as IN VALIDATION, WAITING ON YOU (blinking, from the agent's status), WORKING, IDLE or NO AGENT. `linear_issue` is a Linear issue code such as `LL-12313` (stored upper-case, not a URL; `null` clears it); only agents set it. Linking an artifact sets its `task_id` the first time. Unknown artifact ids are `400`. Events: `task.created`, `task.updated` (`{task_id, title, status, from}`).
 
 ## Artifacts
 

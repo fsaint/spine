@@ -175,6 +175,10 @@ const MIGRATIONS: string[] = [
   -- The Linear issue a task card tracks, by code (e.g. SPI-42). Set by agents only.
   ALTER TABLE tasks ADD COLUMN linear_issue TEXT;
   `,
+  `
+  -- A step inside in_progress set by the agent: 'validation', or NULL.
+  ALTER TABLE tasks ADD COLUMN phase TEXT;
+  `,
 ];
 
 export function openDb(path: string): DB {

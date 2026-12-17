@@ -64,6 +64,18 @@ ${HUD_CSS}
   .tcard .who::before { content: '●'; margin-right: 4px; color: var(--faint); }
   .tcard .who.on::before { color: var(--green); text-shadow: 0 0 6px var(--green); }
   .tcard .ln { font: 600 10px var(--mono); letter-spacing: 0.08em; color: var(--mag); border: 1px solid rgba(255, 43, 214, 0.5); padding: 1px 6px; }
+  .tcard .st { justify-self: start; font: 700 9px var(--display); letter-spacing: 0.22em; padding: 3px 8px; border: 1px solid currentColor;
+    max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tcard .st small { font: 600 10px var(--mono); letter-spacing: 0.04em; margin-left: 8px; opacity: 0.85; }
+  .tcard .st.working { color: var(--green); }
+  .tcard .st.working::before { content: '●'; margin-right: 6px; animation: pulse 1.6s ease-in-out infinite; }
+  @keyframes pulse { 50% { opacity: 0.25; } }
+  .tcard .st.validation { color: var(--mag); text-shadow: 0 0 8px rgba(255, 43, 214, 0.5); }
+  .tcard .st.waiting { color: var(--amber); text-shadow: 0 0 8px rgba(255, 176, 0, 0.6); }
+  .tcard .st.idle, .tcard .st.gone { color: var(--dim); }
+  .tcard .st.blink { animation: wait 1s steps(2, jump-none) infinite; }
+  @keyframes wait { 0% { background: rgba(255, 176, 0, 0.22); box-shadow: 0 0 14px rgba(255, 176, 0, 0.55); } 100% { background: transparent; box-shadow: none; } }
+  .tcard.waiting { border-color: rgba(255, 176, 0, 0.6); }
   .tcard .docs { display: flex; gap: 6px; margin-left: auto; }
   .tcard .docs button { font: 700 9px var(--display); letter-spacing: 0.2em; padding: 4px 8px; background: transparent; color: var(--cyan);
     border: 1px solid var(--line-hi); cursor: pointer; }
@@ -155,6 +167,19 @@ function toast(msg) {
   clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove('on'), 4000);
 }
 
+// The in-progress line: validation is set by the agent; working and waiting come live from its session.
+function stateLine(t) {
+  if (t.status !== 'in_progress') return '';
+  const s = t.agent_status, waiting = s === 'waiting';
+  const why = waiting && t.agent_waiting_reason ? '<small>' + esc(t.agent_waiting_reason) + '</small>' : '';
+  const tip = waiting && t.agent_waiting_reason ? ' title="' + esc(t.agent_waiting_reason) + '"' : '';
+  if (t.phase === 'validation') return '<div class="st validation' + (waiting ? ' blink' : '') + '"' + tip + '>IN VALIDATION' + (waiting ? ' · WAITING ON YOU' : '') + why + '</div>';
+  if (waiting) return '<div class="st waiting blink"' + tip + '>WAITING ON YOU' + why + '</div>';
+  if (s === 'online' || s === 'delegating') return '<div class="st working">WORKING</div>';
+  if (s === 'idle') return '<div class="st idle">IDLE</div>';
+  return '<div class="st gone">NO AGENT</div>';
+}
+
 function inner(t) {
   const online = t.agent_status && t.agent_status !== 'offline';
   const docs = (t.spec_artifact_id ? '<button data-doc="' + esc(t.spec_artifact_id) + '" data-label="SPEC · ' + esc(t.title) + '">SPEC</button>' : '') +
@@ -163,7 +188,7 @@ function inner(t) {
     ? '<label class="dep' + (t.deployed ? ' on' : '') + '"><input type="checkbox" data-dep="' + esc(t.id) + '"' + (t.deployed ? ' checked' : '') + '>DEPLOYED</label>'
     : '';
   return '<span class="pj">' + esc(t.project_name) + '</span>' +
-    '<div class="ti">' + esc(t.title) + '</div>' +
+    '<div class="ti">' + esc(t.title) + '</div>' + stateLine(t) +
     '<div class="su">' + esc(t.summary) + '</div>' +
     '<div class="meta"><span class="who' + (online ? ' on' : '') + '">' + esc(t.agent_name || (t.agent_id || '').slice(0, 8) || 'nobody') + '</span>' +
     '<span>' + ago(t.status_changed_at) + '</span>' + (t.linear_issue ? '<span class="ln" title="Linear issue">' + esc(t.linear_issue) + '</span>' : '') + dep + '<span class="docs">' + docs + '</span></div>';
@@ -181,6 +206,7 @@ function cardEl(t) {
   }
   const s = inner(t);
   if (sig.get(t.id) !== s) { el.innerHTML = s; sig.set(t.id, s); }
+  el.classList.toggle('waiting', t.status === 'in_progress' && t.agent_status === 'waiting');
   const c = pcolor(t);
   if (c) el.style.setProperty('--pc', c); else el.style.removeProperty('--pc');
   return el;

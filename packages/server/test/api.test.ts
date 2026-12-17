@@ -753,4 +753,23 @@ describe('tasks', () => {
     expect((await view('PATCH', `/tasks/${t.id}`, '{"linear_issue":"X-1"}')).status).toBe(403);
     expect((await a.updateTask(t.id, { linear_issue: null })).task.linear_issue).toBeNull();
   });
+
+  it('marks an in-progress card in validation, set by agents only and cleared when it leaves', async () => {
+    const a = await agent('a1');
+    const { task: t } = await a.createTask(card);
+    expect(t.phase).toBeNull();
+    await expect(a.updateTask(t.id, { phase: 'validation' })).rejects.toMatchObject({ status: 400 });
+    expect((await a.updateTask(t.id, { status: 'in_progress', phase: 'validation' })).task).toMatchObject({ status: 'in_progress', phase: 'validation' });
+    expect((await view('PATCH', `/tasks/${t.id}`, '{"phase":null}')).status).toBe(403);
+    expect((await a.updateTask(t.id, { phase: null })).task.phase).toBeNull();
+    await a.updateTask(t.id, { phase: 'validation' });
+    expect((await a.updateTask(t.id, { status: 'done' })).task).toMatchObject({ status: 'done', phase: null });
+  });
+
+  it('shows the agent waiting on Felipe on its card', async () => {
+    const a = await agent('a1');
+    const { task: t } = await a.createTask({ ...card, status: 'in_progress' });
+    await a.patchSelf({ waiting: 'Which color?' });
+    expect((await a.getTask(t.id)).task).toMatchObject({ agent_status: 'waiting', agent_waiting_reason: 'Which color?' });
+  });
 });
