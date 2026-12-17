@@ -229,8 +229,8 @@ Spine measures how long each iTerm2 split is the front tab, and `/spine-sort-tab
 
 The script is idempotent. Run it after any server or plugin change. It:
 
-1. Builds: bundles `plugin/dist/*.js` and `packages/server/dist/main.js`, and zips the plugin.
-2. Rsyncs the checkout to `studio:~/spine` and runs `npm ci --omit=dev`.
+1. Builds the last commit (HEAD) in a temporary clean checkout: bundles `plugin/dist/*.js` and `packages/server/dist/main.js`, and zips the plugin. Uncommitted changes are never deployed (it says so when there are some): other sessions edit this checkout too. Commit first.
+2. Rsyncs that checkout to `studio:~/spine` and runs `npm ci --omit=dev`.
 3. Creates `~/spine-data/token` and `~/spine-data/view-token` on first run.
 4. Writes `~/Library/LaunchAgents/com.spine.server.plist` from `deploy/com.spine.server.plist.template`, restarts the service, and waits for `/health`.
 5. Runs `cf_register_domain spine.btv.pw 7700` on studio. Re-running it changes nothing if the route and DNS already exist.
@@ -240,7 +240,7 @@ The script is idempotent. Run it after any server or plugin change. It:
 
 1. Edit the plugin, under `plugin/` or `packages/hooks`, `packages/mcp` or `packages/shared`.
 2. Bump `version` in `plugin/.claude-plugin/plugin.json`.
-3. `npm test`, then `./deploy/deploy.sh`, then commit, including the rebuilt `plugin/dist/`.
+3. `npm test`, then commit, including the rebuilt `plugin/dist/`, then `./deploy/deploy.sh` (it deploys the last commit).
 4. On each machine: `claude plugin marketplace update spine`, then `claude plugin update spine@spine`, then restart sessions.
 
 `marketplace.json` pins the zip by sha256, so a stale or tampered download is refused. It points at `/plugin/spine-<hash>.zip`, a new URL for every build, because Cloudflare caches `.zip` files for hours and would otherwise serve the old zip under the new hash.

@@ -3,6 +3,8 @@
 #   ./deploy/deploy.sh            # default host: studio
 #   SPINE_DEPLOY_HOST=other ./deploy/deploy.sh
 # Writes the URL and token to ~/.config/spine/config.json on this machine.
+# Deploys the last commit (HEAD), never the working tree: other sessions edit this
+# checkout too, and their uncommitted work must not reach production. Commit first.
 set -euo pipefail
 
 HOST="${SPINE_DEPLOY_HOST:-studio}"
@@ -11,11 +13,28 @@ PUBLIC_HOST="${SPINE_PUBLIC_HOST:-spine.btv.pw}"
 APP='~/spine'
 DATA='~/spine-data'
 cd "$(dirname "$0")/.."
+REPO=$(pwd)
+COMMIT=$(git rev-parse HEAD)
+if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
+  echo "note: uncommitted changes in $REPO are NOT deployed; deploying HEAD $(git log -1 --format='%h %s')" >&2
+fi
+
+# Build and ship from a clean checkout of HEAD, reusing this checkout's installed dependencies.
+SRC=$(mktemp -d "${TMPDIR:-/tmp}/spine-deploy.XXXXXX")
+cleanup() { git -C "$REPO" worktree remove --force "$SRC" >/dev/null 2>&1 || rm -rf "$SRC"; git -C "$REPO" worktree prune; }
+trap cleanup EXIT
+git worktree add -q --detach "$SRC" "$COMMIT"
+ln -s "$REPO/node_modules" "$SRC/node_modules"
+for d in "$REPO"/packages/*/node_modules; do
+  if [ -d "$d" ]; then ln -s "$d" "$SRC/${d#"$REPO"/}"; fi
+done
+cd "$SRC"
 
 npm run build
 rsync -az --delete \
   --exclude node_modules --exclude .git --exclude .spine-data --exclude 'plugin/dist' \
   ./ "$HOST:spine/"
+echo "deploying $(git log -1 --format='%h %s')"
 
 ssh "$HOST" "PUBLIC_HOST=$PUBLIC_HOST bash -s" <<'REMOTE'
 set -euo pipefail
